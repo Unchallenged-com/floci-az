@@ -38,6 +38,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.DateTimeException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -145,6 +146,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private final Set<String> publicAccessDisallowedAccounts = ConcurrentHashMap.newKeySet();
 
     private final UserDelegationKeyService userDelegationKeyService;
+    private final BlobResourceLogs resourceLogs;
     private final StorageSasAuthorization sasAuthorization;
     private final DataLakePathOperations dataLakePathOperations;
 
@@ -159,7 +161,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                               StorageSasAuthorization sasAuthorization,
                               BlobLeaseService leaseService,
                               BlobAccessGate accessGate,
-                              AuthPipeline authPipeline) {
+                              AuthPipeline authPipeline,
+                              BlobResourceLogs resourceLogs) {
+        this.resourceLogs = resourceLogs;
         this.config = config;
         this.accessGate = accessGate;
         this.authPipeline = authPipeline;
@@ -191,8 +195,21 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
     }
 
+    /** Serves a request and writes its resource log record, as the Blob service logs every request it answers. */
     @Override
     public Response handle(AzureRequest request) {
+        Instant start = Instant.now();
+        Response response = handleUnlogged(request);
+        resourceLogs.record(request, response, start, Duration.between(start, Instant.now()).toMillis());
+        return response;
+    }
+
+    /**
+     * Serves a request without writing a resource log record: the requests the emulator makes itself, such as the
+     * log export's own writes, which Azure does not log ("Requests made by the Blob storage service itself, such as
+     * log creation or deletion, aren't logged").
+     */
+    public Response handleUnlogged(AzureRequest request) {
         String path = request.resourcePath();
         String method = request.method();
         Map<String, String> query = request.queryParams();

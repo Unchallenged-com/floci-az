@@ -104,7 +104,7 @@ class BlobContainerMetadataRestartTest {
         when(factory.<StoredObject>create("blob")).thenReturn(backend);
         return new BlobServiceHandler(factory, mock(EmulatorConfig.class), mock(UserDelegationKeyService.class),
                 mock(StorageSasAuthorization.class), new BlobLeaseService(), mock(BlobAccessGate.class),
-                mock(AuthPipeline.class));
+                mock(AuthPipeline.class), mock(BlobResourceLogs.class));
     }
 
     private static AzureRequest request(String method, String container, Map<String, String> query,
