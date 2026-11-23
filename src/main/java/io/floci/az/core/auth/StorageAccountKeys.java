@@ -113,6 +113,11 @@ public class StorageAccountKeys implements Resettable {
         return Optional.empty();
     }
 
+    /** The value of the key {@link #signer} named, without storing anything; empty when the account has no such key. */
+    public Optional<String> signingKey(String account, String keyName) {
+        return Optional.ofNullable(signingKeys(account).get(keyName));
+    }
+
     /** The stored keys by name, or the {@code key1} they would start from, without storing anything. */
     private synchronized Map<String, String> signingKeys(String account) {
         Optional<StoredObject> stored = store.get(id(account));
