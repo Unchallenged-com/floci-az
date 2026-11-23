@@ -2257,6 +2257,10 @@
           }
         },
         "isHnsEnabled" : false,
+        "keyCreationTime" : {
+          "key1" : "<timestamp>",
+          "key2" : "<timestamp>"
+        },
         "primaryEndpoints" : {
           "blob" : "http://goldensa0001.blob.core.windows.net/",
           "dfs" : "http://goldensa0001.dfs.core.windows.net/",
@@ -2310,6 +2314,10 @@
           }
         },
         "isHnsEnabled" : false,
+        "keyCreationTime" : {
+          "key1" : "<timestamp>",
+          "key2" : "<timestamp>"
+        },
         "primaryEndpoints" : {
           "blob" : "http://goldensa0001.blob.core.windows.net/",
           "dfs" : "http://goldensa0001.dfs.core.windows.net/",
