@@ -267,12 +267,20 @@ public class StorageAccountArmService
         return switch (method) {
             case "PUT"    -> createOrUpdate(req, id);
             case "PATCH"  -> update(req, id);
-            case "GET"    -> accounts.get(id)
-                    .map(stored -> Response.ok(served(stored.value())).build())
-                    .orElseGet(() -> armNotFound("storageAccounts/" + id.name()));
+            case "GET"    -> get(id);
             case "DELETE" -> delete(id);
             default       -> Response.status(405).build();
         };
+    }
+
+    /**
+     * {@code StorageAccounts_GetProperties}. Synchronized with {@link #delete}, as reading keyCreationTime creates
+     * keys, which a delete landing in between would leave behind for a deleted account.
+     */
+    private synchronized Response get(ArmResourceId id) {
+        return accounts.get(id)
+                .map(stored -> Response.ok(withKeyCreationTime(served(stored.value()))).build())
+                .orElseGet(() -> armNotFound("storageAccounts/" + id.name()));
     }
 
     /** The served child an account sub-path addresses, or null for any other child path. */
@@ -430,13 +438,31 @@ public class StorageAccountArmService
 
     /**
      * The accounts in {@code scope}, ordered by canonical id: a stable order whatever the backend's key order, which
-     * for the memory backend is a hash order.
+     * for the memory backend is a hash order. Synchronized with {@link #delete}, as reading keyCreationTime creates
+     * keys, which a delete landing in between would leave behind for a deleted account.
      */
-    private List<Map<String, Object>> documents(ArmScope scope) {
+    private synchronized List<Map<String, Object>> documents(ArmScope scope) {
         return accounts.list(scope).stream()
                 .sorted(Comparator.comparing(stored -> stored.id().canonicalKey()))
-                .map(stored -> served(stored.value()))
+                .map(stored -> withKeyCreationTime(served(stored.value())))
                 .toList();
+    }
+
+    /**
+     * The account document with {@code properties.keyCreationTime}, which "indicates when the account access keys
+     * were created or last rotated": each key's {@code creationTime}, as {@code listKeys} answers it. Read from the
+     * keys rather than stored, so a {@code regenerateKey} shows at once; an account's keys are created with it.
+     * Call it only for an account that exists, holding the lock {@link #delete} holds.
+     */
+    private Map<String, Object> withKeyCreationTime(Map<String, Object> document) {
+        Map<String, Object> keyCreationTime = new LinkedHashMap<>();
+        keys.keys(String.valueOf(document.get("name")))
+                .forEach(key -> keyCreationTime.put(key.keyName(), key.creationTime().toString()));
+        Map<String, Object> properties = new LinkedHashMap<>(ArmJson.cast(document.get("properties")));
+        properties.put("keyCreationTime", keyCreationTime);
+        Map<String, Object> presented = new LinkedHashMap<>(document);
+        presented.put("properties", properties);
+        return presented;
     }
 
     /**
@@ -472,7 +498,7 @@ public class StorageAccountArmService
         blobHandler.setHierarchicalNamespaceEnabled(account, hnsEnabled);
         syncAccessTier(account, ArmJson.cast(written.get("properties")));
         LOG.infov("ARM: created storage account {0}", account);
-        return Response.ok(served(written)).build();
+        return Response.ok(withKeyCreationTime(served(written))).build();
     }
 
     static Map<String, Object> document(String id, String account, Map<String, Object> body,
@@ -582,7 +608,7 @@ public class StorageAccountArmService
         Optional<Stored<Map<String, Object>>> updated = accounts.update(id, resource -> patched(resource, body));
         updated.ifPresent(stored -> syncAccessTier(stored.id().name(), ArmJson.cast(stored.value().get("properties"))));
         return updated
-                .map(stored -> Response.ok(served(stored.value())).build())
+                .map(stored -> Response.ok(withKeyCreationTime(served(stored.value()))).build())
                 .orElseGet(() -> armNotFound("storageAccounts/" + id.name()));
     }
 
