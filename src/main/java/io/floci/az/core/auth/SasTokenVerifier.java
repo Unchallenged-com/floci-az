@@ -16,7 +16,8 @@ import java.util.Optional;
  * no current key signed is refused. With the switch, any SAS to a storage service must also allow the caller's
  * address ({@code sip}) and protocol ({@code spr}). The Blob service checks every SAS it serves, signature included,
  * in {@link StorageSasAuthorization}; the Queue and Table services check a service SAS's signature and every SAS's
- * permissions in {@link QueueTableSasAuthorization}.
+ * permissions in {@link QueueTableSasAuthorization}. A service SAS that names a stored access policy leaves its
+ * window to the policy, and is checked again once the policy has completed it ({@link StoredAccessPolicies}).
  */
 @ApplicationScoped
 public class SasTokenVerifier implements AuthVerifier {
