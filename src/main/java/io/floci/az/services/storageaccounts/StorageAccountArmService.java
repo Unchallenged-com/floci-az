@@ -246,7 +246,7 @@ public class StorageAccountArmService
             return armNotFound("storageAccounts/" + account);
         }
         return switch (child) {
-            case LIST_KEYS -> listKeys(account);
+            case LIST_KEYS -> listKeys(accountId(sub, rg, account));
             case MANAGEMENT_POLICY -> handleManagementPolicy(req, path, method, accountId(sub, rg, account));
             case BLOB_CONTAINER -> handleBlobContainer(req, path, method);
             case QUEUE -> handleQueueResource(path, method);
@@ -606,7 +606,12 @@ public class StorageAccountArmService
         return Response.ok().build();
     }
 
-    private Response listKeys(String account) {
+    /** {@code StorageAccounts_ListKeys}: an account that does not exist has no keys to list. */
+    private Response listKeys(ArmResourceId id) {
+        String account = id.name();
+        if (accounts.get(id).isEmpty()) {
+            return armNotFound("storageAccounts/" + account);
+        }
         // The key the Storage data plane verifies this account's Shared Key SAS with, so a SAS
         // built from either listed key is accepted.
         String key = config.auth().storageAccountKeys().getOrDefault(account, DEFAULT_STORAGE_ACCOUNT_KEY);

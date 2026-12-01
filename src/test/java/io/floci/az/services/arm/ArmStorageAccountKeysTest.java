@@ -72,6 +72,27 @@ class ArmStorageAccountKeysTest {
     }
 
     @Test
+    void listKeysOfAMissingAccountIsNotFound() {
+        given()
+            .when().post(ARM + "nosuchkeyacct/listKeys" + API)
+            .then()
+            .statusCode(404)
+            .body("error.code", equalTo("ResourceNotFound"));
+    }
+
+    @Test
+    void listKeysOfADeletedAccountIsNotFound() {
+        createAccount("deletedkeyacct");
+        given().when().delete(ARM + "deletedkeyacct" + API).then().statusCode(200);
+
+        given()
+            .when().post(ARM + "deletedkeyacct/listKeys" + API)
+            .then()
+            .statusCode(404)
+            .body("error.code", equalTo("ResourceNotFound"));
+    }
+
+    @Test
     void serviceSasSignedWithTheListedKeyReadsTheBlob() throws Exception {
         createAccount(CONFIGURED_ACCOUNT);
         String listedKey = given()
