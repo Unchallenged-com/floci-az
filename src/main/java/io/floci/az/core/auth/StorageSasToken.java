@@ -1,7 +1,9 @@
 package io.floci.az.core.auth;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
 import java.util.Map;
 import java.util.Optional;
@@ -150,6 +152,10 @@ public record StorageSasToken(
         return false;
     }
 
+    /**
+     * A SAS time in one of the ISO 8601 UTC formats Azure Storage accepts, a date alone ({@code YYYY-MM-DD}) among
+     * them, read as midnight UTC as the Azure Storage SDKs read it.
+     */
     private static Optional<OffsetDateTime> parseDate(String value) {
         if (value == null) {
             return Optional.empty();
@@ -157,7 +163,11 @@ public record StorageSasToken(
         try {
             return Optional.of(OffsetDateTime.parse(value));
         } catch (DateTimeParseException e) {
-            return Optional.empty();
+            try {
+                return Optional.of(LocalDate.parse(value).atStartOfDay(ZoneOffset.UTC).toOffsetDateTime());
+            } catch (DateTimeParseException notADate) {
+                return Optional.empty();
+            }
         }
     }
 
