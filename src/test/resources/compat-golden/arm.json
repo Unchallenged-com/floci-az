@@ -2342,11 +2342,11 @@
     "body" : {
       "keys" : [ {
         "keyName" : "key1",
-        "permissions" : "Full",
+        "permissions" : "FULL",
         "value" : "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
       }, {
         "keyName" : "key2",
-        "permissions" : "Full",
+        "permissions" : "FULL",
         "value" : "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
       } ]
     },

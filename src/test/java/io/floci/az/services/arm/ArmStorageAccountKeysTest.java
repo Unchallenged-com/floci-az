@@ -56,7 +56,7 @@ class ArmStorageAccountKeysTest {
             .statusCode(200)
             .body("keys.keyName", contains("key1", "key2"))
             .body("keys.value", everyItem(equalTo(CONFIGURED_KEY)))
-            .body("keys.permissions", everyItem(equalTo("Full")));
+            .body("keys.permissions", everyItem(equalTo("FULL")));
     }
 
     @Test
@@ -68,7 +68,7 @@ class ArmStorageAccountKeysTest {
             .then()
             .statusCode(200)
             .body("keys.value", everyItem(equalTo(DEFAULT_KEY)))
-            .body("keys.permissions", everyItem(equalTo("Full")));
+            .body("keys.permissions", everyItem(equalTo("FULL")));
     }
 
     @Test

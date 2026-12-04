@@ -610,9 +610,10 @@ public class StorageAccountArmService
         // The key the Storage data plane verifies this account's Shared Key SAS with, so a SAS
         // built from either listed key is accepted.
         String key = config.auth().storageAccountKeys().getOrDefault(account, DEFAULT_STORAGE_ACCOUNT_KEY);
+        // Azure answers "FULL", not the spec's KeyPermission casing "Full".
         return Response.ok(Map.of("keys", List.of(
-                Map.of("keyName", "key1", "value", key, "permissions", "Full"),
-                Map.of("keyName", "key2", "value", key, "permissions", "Full")
+                Map.of("keyName", "key1", "value", key, "permissions", "FULL"),
+                Map.of("keyName", "key2", "value", key, "permissions", "FULL")
         ))).build();
     }
 
