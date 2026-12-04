@@ -3,9 +3,11 @@ package io.floci.az.core.auth;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
+import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -23,10 +25,23 @@ public record StorageAuthFailure(String code, String message, Optional<String> d
     private static final String NOT_AUTHORIZED = "This request is not authorized to perform this operation";
     /** Azure's {@code Time:} line: UTC with seven fractional digits. */
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSSSSS'Z'");
+    /** The times of the time frame detail: RFC 1123, two-digit day, in GMT. */
+    private static final DateTimeFormatter FRAME_TIME =
+            DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US).withZone(ZoneOffset.UTC);
 
     public static StorageAuthFailure authenticationFailed(Optional<String> detail) {
         return new StorageAuthFailure("AuthenticationFailed", "Server failed to authenticate the request. Make sure "
                 + "the value of Authorization header is formed correctly including the signature.", detail);
+    }
+
+    /**
+     * The detail of a SAS used before its start or after its expiry, as Azure writes it: "Signature not valid in the
+     * specified time frame: Start [Mon, 28 Oct 2024 17:40:28 GMT] - Expiry [Tue, 29 Oct 2024 18:25:28 GMT] - Current
+     * [Tue, 29 Oct 2024 18:25:28 GMT]".
+     */
+    public static String timeFrameDetail(Instant start, Instant expiry, Instant now) {
+        return "Signature not valid in the specified time frame: Start [" + FRAME_TIME.format(start) + "] - Expiry ["
+                + FRAME_TIME.format(expiry) + "] - Current [" + FRAME_TIME.format(now) + "]";
     }
 
     /** A SAS whose {@code sip} does not cover the caller's address. */

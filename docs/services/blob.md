@@ -245,6 +245,10 @@ Requests signed with an account key are checked against the current keys:
 
 A request that fails is answered `403 AuthenticationFailed`, with the request id and time in the
 message, and (Blob and Queue) an `AuthenticationErrorDetail` that names the string the emulator signed.
+A SAS used before its start time or after its expiry time gets Azure's detail instead:
+`Signature not valid in the specified time frame: Start [Mon, 28 Oct 2024 17:40:28 GMT] - Expiry [Tue,
+29 Oct 2024 18:25:28 GMT] - Current [Tue, 29 Oct 2024 18:25:28 GMT]`. A SAS without a start time
+(`st`) gets no detail.
 The account is the one the URL addresses: a header that names another account fails. For path-style
 URLs the account name appears twice in the canonicalized resource (`/devstoreaccount1/devstoreaccount1/...`),
 as for the Azure storage emulators.

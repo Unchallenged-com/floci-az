@@ -8,6 +8,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.Optional;
 
 /**
@@ -34,7 +35,8 @@ public class SasTokenVerifier implements AuthVerifier {
     public Optional<AuthContext> verify(AzureRequest request) {
         return StorageSasToken.from(request.queryParams())
             .map(sas -> {
-                boolean valid = sas.isValidAt(Instant.now());
+                Instant now = Instant.now();
+                boolean valid = sas.isValidAt(now);
                 boolean storage = SharedKeyAuthVerifier.STORAGE_SERVICES.contains(request.serviceType())
                         && request.accountName() != null;
                 Optional<String> signer = Optional.empty();
@@ -50,9 +52,27 @@ public class SasTokenVerifier implements AuthVerifier {
                 if (valid && failure.isEmpty() && storage && config.strictStorageKeys()) {
                     failure = addressFailure(request, sas);
                 }
+                if (!valid && failure.isEmpty()) {
+                    failure = timeFrameDetail(sas, now)
+                            .map(detail -> StorageAuthFailure.authenticationFailed(Optional.of(detail)));
+                }
                 return new AuthContext(request.accountName(), AuthType.SAS, valid && failure.isEmpty(),
                         Optional.of(sas), signer, failure);
             });
+    }
+
+    /**
+     * Azure's detail for a SAS outside its time frame, which names its start and expiry; a SAS without a start time
+     * gets none, as what Azure writes for one is not documented.
+     */
+    private static Optional<String> timeFrameDetail(StorageSasToken sas, Instant now) {
+        Optional<OffsetDateTime> start = sas.parsedStartTime();
+        Optional<OffsetDateTime> expiry = sas.parsedExpiryTime();
+        if (start.isEmpty() || expiry.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(StorageAuthFailure.timeFrameDetail(start.get().toInstant(), expiry.get().toInstant(),
+                now));
     }
 
     /**

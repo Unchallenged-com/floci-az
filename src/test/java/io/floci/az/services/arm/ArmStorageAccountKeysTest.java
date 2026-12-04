@@ -20,15 +20,20 @@ import java.io.InputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static io.restassured.RestAssured.given;
@@ -40,6 +45,7 @@ import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 @TestProfile(ArmStorageAccountKeysTest.ConfiguredKey.class)
@@ -53,6 +59,11 @@ class ArmStorageAccountKeysTest {
     private static final String ARM = "/subscriptions/sub-list-keys/resourceGroups/rg-list-keys"
             + "/providers/Microsoft.Storage/storageAccounts/";
     private static final String API = "?api-version=2025-08-01";
+    private static final DateTimeFormatter RFC1123_GMT =
+            DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US).withZone(ZoneOffset.UTC);
+    private static final Pattern TIME_FRAME_DETAIL = Pattern.compile("<AuthenticationErrorDetail>Signature not valid "
+            + "in the specified time frame: Start \\[([^\\]]+)\\] - Expiry \\[([^\\]]+)\\] - Current \\[([^\\]]+)\\]"
+            + "</AuthenticationErrorDetail>");
 
     @Inject
     StorageAccountArmService service;
@@ -345,6 +356,46 @@ class ArmStorageAccountKeysTest {
         }
     }
 
+    /**
+     * A SAS used before its start or after its expiry is refused with Azure's detail, the three times in the
+     * RFC 1123 form Azure writes them in, as in a 2024 response: "Signature not valid in the specified time frame:
+     * Start [Mon, 28 Oct 2024 17:40:28 GMT] - Expiry [Tue, 29 Oct 2024 18:25:28 GMT] - Current [Tue, 29 Oct 2024
+     * 18:25:28 GMT]".
+     */
+    @Test
+    void aSasOutsideItsStartAndExpiryGetsAzuresTimeFrameDetail() throws Exception {
+        String account = "timeframeacct";
+        createAccount(account);
+        String blobPath = "/" + account + "/framed/file";
+        given().put("/" + account + "/framed?restype=container");
+        given().header("x-ms-blob-type", "BlockBlob").body("framed").put(blobPath).then().statusCode(201);
+        String key = listKeys(account).getString("keys[0].value");
+        Instant now = Instant.now();
+        Instant hoursAgo = now.minusSeconds(7200);
+        Instant hourAgo = now.minusSeconds(3600);
+        Instant inAnHour = now.plusSeconds(3600);
+        Instant inHours = now.plusSeconds(7200);
+        Map<String, Map<String, String>> refused = new LinkedHashMap<>();
+        refused.put("expired-service", blobSas(account, "/framed/file", key, hoursAgo, hourAgo));
+        refused.put("future-service", blobSas(account, "/framed/file", key, inAnHour, inHours));
+        refused.put("expired-account", accountSas(account, key, "b", "o", "r", hoursAgo, hourAgo));
+        refused.put("future-account", accountSas(account, key, "b", "o", "r", inAnHour, inHours));
+
+        for (Map.Entry<String, Map<String, String>> sas : refused.entrySet()) {
+            Instant before = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+            String body = given().queryParams(sas.getValue()).get(blobPath)
+                    .then().statusCode(403).header("x-ms-error-code", "AuthenticationFailed")
+                    .extract().asString();
+            Instant after = Instant.now();
+            Matcher detail = TIME_FRAME_DETAIL.matcher(body);
+            assertTrue(detail.find(), sas.getKey() + ": " + body);
+            assertEquals(rfc1123(Instant.parse(sas.getValue().get("st"))), detail.group(1), sas.getKey());
+            assertEquals(rfc1123(Instant.parse(sas.getValue().get("se"))), detail.group(2), sas.getKey());
+            Instant current = RFC1123_GMT.parse(detail.group(3), Instant::from);
+            assertFalse(current.isBefore(before) || current.isAfter(after), sas.getKey() + ": " + detail.group(3));
+        }
+    }
+
     private static void createAccount(String account) {
         given()
             .contentType("application/json")
@@ -418,6 +469,10 @@ class ArmStorageAccountKeysTest {
 
     private static String seconds(Instant time) {
         return time.truncatedTo(ChronoUnit.SECONDS).toString();
+    }
+
+    private static String rfc1123(Instant time) {
+        return RFC1123_GMT.format(time);
     }
 
     /** The query of a source URL, each value percent-encoded as a client builds it. */
