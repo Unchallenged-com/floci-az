@@ -8,6 +8,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.Optional;
 
 /**
@@ -32,10 +33,13 @@ public class SasTokenVerifier implements AuthVerifier {
     public Optional<AuthContext> verify(AzureRequest request) {
         return StorageSasToken.from(request.queryParams())
             .map(sas -> {
-                boolean valid = sas.isValidAt(Instant.now());
+                Instant now = Instant.now();
+                boolean valid = sas.isValidAt(now);
+                Optional<String> outsideTimeFrame = valid ? Optional.empty() : timeFrameDetail(sas, now);
                 if (!sas.isAccountSas() || !SharedKeyAuthVerifier.STORAGE_SERVICES.contains(request.serviceType())
                         || request.accountName() == null) {
-                    return new AuthContext(request.accountName(), AuthType.SAS, valid, Optional.of(sas));
+                    return new AuthContext(request.accountName(), AuthType.SAS, valid, Optional.of(sas),
+                            Optional.empty(), outsideTimeFrame);
                 }
                 String stringToSign = sas.accountStringToSign(request.accountName());
                 Optional<String> signer = keys.signer(request.accountName(), stringToSign, sas.signature());
@@ -43,7 +47,21 @@ public class SasTokenVerifier implements AuthVerifier {
                         ? Optional.of(StorageSasAuthorization.signatureMismatch(stringToSign))
                         : Optional.empty();
                 return new AuthContext(request.accountName(), AuthType.SAS, valid && failure.isEmpty(),
-                        Optional.of(sas), signer, failure);
+                        Optional.of(sas), signer, failure.or(() -> outsideTimeFrame));
             });
+    }
+
+    /**
+     * Azure's detail for a SAS outside its time frame, which names its start and expiry; a SAS without a start time
+     * gets none, as what Azure writes for one is not documented.
+     */
+    private static Optional<String> timeFrameDetail(StorageSasToken sas, Instant now) {
+        Optional<OffsetDateTime> start = sas.parsedStartTime();
+        Optional<OffsetDateTime> expiry = sas.parsedExpiryTime();
+        if (start.isEmpty() || expiry.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(AuthenticationFailed.timeFrameDetail(start.get().toInstant(), expiry.get().toInstant(),
+                now));
     }
 }

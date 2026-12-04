@@ -3,9 +3,11 @@ package io.floci.az.core.auth;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
+import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -23,6 +25,9 @@ public final class AuthenticationFailed {
             + "Authorization header is formed correctly including the signature.";
     /** Azure's {@code Time:} line: UTC with seven fractional digits. */
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSSSSS'Z'");
+    /** The times of the time frame detail: RFC 1123, two-digit day, in GMT. */
+    private static final DateTimeFormatter FRAME_TIME =
+            DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US).withZone(ZoneOffset.UTC);
 
     private AuthenticationFailed() {
     }
@@ -47,6 +52,16 @@ public final class AuthenticationFailed {
                         "code", CODE,
                         "message", Map.of("lang", "en-US", "value", message(requestId)))))
                 .build();
+    }
+
+    /**
+     * The detail of a SAS used before its start or after its expiry, as Azure writes it: "Signature not valid in the
+     * specified time frame: Start [Mon, 28 Oct 2024 17:40:28 GMT] - Expiry [Tue, 29 Oct 2024 18:25:28 GMT] - Current
+     * [Tue, 29 Oct 2024 18:25:28 GMT]".
+     */
+    public static String timeFrameDetail(Instant start, Instant expiry, Instant now) {
+        return "Signature not valid in the specified time frame: Start [" + FRAME_TIME.format(start) + "] - Expiry ["
+                + FRAME_TIME.format(expiry) + "] - Current [" + FRAME_TIME.format(now) + "]";
     }
 
     /** XML text as the service writes it: quotes, which the detail's string to sign holds, are left as they are. */

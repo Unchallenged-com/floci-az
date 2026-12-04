@@ -18,8 +18,10 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
@@ -210,6 +212,23 @@ class StrictStorageKeysTest {
                     + "sv=2022-11-02&sp=r&st=" + inAnHour + "&se=" + inAnHour + "&sig=c2lnbmF0dXJl");
             assertEquals(403, notYetValid.statusCode(), path);
         }
+    }
+
+    @Test
+    void aQueueSasOutsideItsTimeWindowGetsAzuresTimeFrameDetail() throws Exception {
+        String account = "strictframeacct";
+        createAccount(account);
+        DateTimeFormatter gmt = DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US)
+                .withZone(ZoneOffset.UTC);
+        Instant start = Instant.now().minusSeconds(7200).truncatedTo(ChronoUnit.SECONDS);
+        Instant expiry = start.plusSeconds(3600);
+
+        HttpResponse<String> expired = get("/" + account + "-queue?comp=list&sv=2022-11-02&sp=r&st=" + start
+                + "&se=" + expiry + "&sig=c2lnbmF0dXJl");
+        assertEquals(403, expired.statusCode());
+        assertTrue(expired.body().contains("<AuthenticationErrorDetail>Signature not valid in the specified time "
+                + "frame: Start [" + gmt.format(start) + "] - Expiry [" + gmt.format(expiry) + "] - Current ["),
+                expired.body());
     }
 
     private HttpResponse<String> get(String pathAndQuery) throws Exception {
