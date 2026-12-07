@@ -168,6 +168,7 @@ public class StorageAccountArmService
             blobHandler.setHierarchicalNamespaceEnabled(stored.id().name(),
                 Boolean.TRUE.equals(properties.get("isHnsEnabled")));
             syncAccessTier(stored.id().name(), properties);
+            syncPublicAccess(stored.id().name(), properties);
         }
     }
 
@@ -471,6 +472,7 @@ public class StorageAccountArmService
                         defaults.defaultLocation(req.scope()), config.tls().enabled())).stored().value();
         blobHandler.setHierarchicalNamespaceEnabled(account, hnsEnabled);
         syncAccessTier(account, ArmJson.cast(written.get("properties")));
+        syncPublicAccess(account, ArmJson.cast(written.get("properties")));
         LOG.infov("ARM: created storage account {0}", account);
         return Response.ok(served(written)).build();
     }
@@ -580,7 +582,11 @@ public class StorageAccountArmService
             return ArmErrors.error(400, "InvalidValuesForRequestParameters", "Invalid storage account access tier.");
         }
         Optional<Stored<Map<String, Object>>> updated = accounts.update(id, resource -> patched(resource, body));
-        updated.ifPresent(stored -> syncAccessTier(stored.id().name(), ArmJson.cast(stored.value().get("properties"))));
+        updated.ifPresent(stored -> {
+            Map<String, Object> properties = ArmJson.cast(stored.value().get("properties"));
+            syncAccessTier(stored.id().name(), properties);
+            syncPublicAccess(stored.id().name(), properties);
+        });
         return updated
                 .map(stored -> Response.ok(served(stored.value())).build())
                 .orElseGet(() -> armNotFound("storageAccounts/" + id.name()));
@@ -624,6 +630,14 @@ public class StorageAccountArmService
         }
     }
 
+    /**
+     * The account's {@code allowBlobPublicAccess}, which overrides its containers' public access levels on the data
+     * plane: "The default interpretation is false for this property."
+     */
+    private void syncPublicAccess(String account, Map<String, Object> properties) {
+        blobHandler.setBlobPublicAccessAllowed(account, Boolean.TRUE.equals(properties.get("allowBlobPublicAccess")));
+    }
+
     /** {@code resource} with {@code tags} in place of its own, right after its location. */
     private static Map<String, Object> withTags(Map<String, Object> resource, Map<String, Object> tags) {
         Map<String, Object> updated = new LinkedHashMap<>();
@@ -655,6 +669,7 @@ public class StorageAccountArmService
             String account = String.valueOf(stored.value().get("name"));
             blobHandler.removeHierarchicalNamespaceOverride(account);
             blobHandler.removeAccountAccessTier(account);
+            blobHandler.removeBlobPublicAccessSetting(account);
             keys.forget(id.name());
         });
         managementPolicies.delete(childId(id.id() + "/managementPolicies/default"));
@@ -708,9 +723,13 @@ public class StorageAccountArmService
         String container = ArmPaths.afterSegment(path, "/containers/", "unknown");
 
         return switch (method) {
-            // BlobContainers_Create: 201 when it created the container, 200 when it already existed.
+            // BlobContainers_Create: 201 when it created the container, 200 when it already existed. Its
+            // properties.publicAccess sets the container's level as Set Container ACL does.
             case "PUT" -> {
-                BlobServiceHandler.ContainerVersion version = blobHandler.ensureContainer(account, container);
+                Object publicAccess = ArmJson.cast(ArmJson.parseBodyLenient(req).get("properties"))
+                        .get("publicAccess");
+                BlobServiceHandler.ContainerVersion version = blobHandler.ensureContainer(account, container,
+                        publicAccess instanceof String value ? Optional.of(value) : Optional.empty());
                 yield Response.status(version.created() ? 201 : 200)
                         .entity(blobContainer(path, container, version)).build();
             }
@@ -729,7 +748,7 @@ public class StorageAccountArmService
     private static Map<String, Object> blobContainer(String path, String container,
                                                      BlobServiceHandler.ContainerVersion version) {
         Map<String, Object> props = Map.of(
-                "publicAccess",      "None",
+                "publicAccess",      version.armPublicAccess(),
                 "leaseStatus",       "Unlocked",
                 "leaseState",        "Available",
                 "lastModifiedTime",  version.lastModified().truncatedTo(ChronoUnit.SECONDS).toString());

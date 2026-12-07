@@ -19,8 +19,13 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   of `x-ms-blob-public-access` (`container` or `blob`; without the header the container is private).
   A sixth policy, or a permission outside a container or blob SAS's, is rejected with
   `400 InvalidXmlDocument`, another public access value with `400 InvalidHeaderValue`. Setting the ACL
-  changes the container's ETag and `Last-Modified`. The public access level is stored and returned, not
-  enforced: anonymous requests are served as before
+  changes the container's ETag and `Last-Modified`
+- **Public access levels**: Create Container takes `x-ms-blob-public-access` too, Get Container
+  Properties answers it and List Containers reports it as `PublicAccess`, both only for a public
+  container. The ARM container (`blobServices/default/containers/{name}`) reports the same level as
+  `properties.publicAccess` (`Container`, `Blob` or `None`), and a PUT that names one sets it. Anonymous
+  requests are checked against it only with `parity-overrides.strict-anonymous-access`; see
+  [Public access](#public-access)
 - **Blobs**: Put (upload), Get (download), Delete, List within a container; overwrite semantics
 - **Block blobs**: staged block upload (`?comp=block`) followed by commit (`?comp=blocklist`) for
   large payloads, in addition to single-request `Put Blob`
@@ -285,6 +290,39 @@ unless noted, with an `AuthenticationErrorDetail` on Blob and Queue:
 
 An account SAS or a user delegation SAS does not use stored access policies, and no SAS reads or writes
 an ACL (`403 AuthorizationFailure`).
+
+## Public access
+
+A request with neither an `Authorization` header nor a SAS is anonymous. By default every anonymous
+request is served, as before. With `parity-overrides.strict-anonymous-access` (on from `parity: strict`),
+the Blob service serves one only as Configure anonymous read access for containers and blobs and Set
+Container ACL describe:
+
+| Container level | Anonymous requests served |
+|---|---|
+| private (no level) | none |
+| `blob` | Get Blob, Get Blob Properties, Get Blob Metadata, Get Block List of the committed blocks, Get Page Ranges |
+| `container` | the same, and Get Container Properties, Get Container Metadata and List Blobs |
+
+Nothing else is served anonymously: not List Containers, not the container's ACL, not a write or a
+delete. An ARM storage account overrides its containers: unless its `allowBlobPublicAccess` is `true`
+("The default interpretation is false for this property"), no anonymous request is served in it, and
+Create Container or Set Container ACL with a public access level is refused with
+`409 PublicAccessNotPermitted`; making a container private is always allowed. An account ARM does not
+hold has no such setting, so its containers alone decide.
+
+A refused anonymous request is answered by the version it names in `x-ms-version` (an anonymous request
+that names none is processed with "the earliest possible version"):
+
+| Version | Account allows public access | Account disallows it |
+|---|---|---|
+| 2019-12-12 and later | `401 NoAuthenticationInformation`, with `WWW-Authenticate: Bearer authorization_uri=... resource_id=https://storage.azure.com` | the same for a private container; `403 PublicAccessNotPermitted` for one still configured public |
+| none, or earlier | `404 ResourceNotFound` | `409 PublicAccessNotPermitted` |
+
+The challenge's `authorization_uri` is the emulator's own `{base URL}/{default tenant}/oauth2/authorize`, so a
+client that follows it stays on the emulator. A missing container is refused as a private one. Data Lake
+(`dfs`) requests are not checked. The ARM container PUT takes any `publicAccess`, whatever the account's
+setting; a value other than `Container` or `Blob` makes the container private.
 
 ## Intentional deviations
 

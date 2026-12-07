@@ -13,6 +13,7 @@ import com.azure.storage.blob.BlobServiceClientBuilder;
 import com.azure.storage.blob.models.AccessTier;
 import com.azure.storage.blob.models.BlobAccessPolicy;
 import com.azure.storage.blob.models.BlobContainerAccessPolicies;
+import com.azure.storage.blob.models.BlobContainerItem;
 import com.azure.storage.blob.models.BlobCopyInfo;
 import com.azure.storage.blob.models.BlobErrorCode;
 import com.azure.storage.blob.models.BlobHttpHeaders;
@@ -682,6 +683,35 @@ class BlobCompatibilityTest {
         assertEquals(BlobErrorCode.AUTHENTICATION_FAILED, ex.getErrorCode());
 
         client.deleteBlobContainer(name);
+    }
+
+    @Test
+    @DisplayName("public access: the level set at creation is read back by properties, listings and an anonymous client")
+    void publicAccessLevelIsReportedAndServesAnonymousReads() {
+        String name = containerName();
+        BlobContainerClient container = client.getBlobContainerClient(name);
+        container.createWithResponse(null, PublicAccessType.BLOB, null, null);
+        try {
+            assertEquals(PublicAccessType.BLOB, container.getProperties().getBlobPublicAccess());
+            assertEquals(PublicAccessType.BLOB, container.getAccessPolicy().getBlobAccessType());
+            BlobContainerItem listed = client.listBlobContainers().stream()
+                    .filter(item -> item.getName().equals(name)).findFirst().orElseThrow();
+            assertEquals(PublicAccessType.BLOB, listed.getProperties().getPublicAccess());
+
+            BlobClient blob = container.getBlobClient("public.txt");
+            byte[] content = "public".getBytes(StandardCharsets.UTF_8);
+            blob.upload(new ByteArrayInputStream(content), content.length, true);
+            BlobClient anonymous = new BlobClientBuilder().endpoint(blob.getBlobUrl()).buildClient();
+            assertArrayEquals(content, anonymous.downloadContent().toBytes());
+
+            container.setAccessPolicy(null, null);
+            assertNull(container.getProperties().getBlobPublicAccess());
+            BlobContainerItem closed = client.listBlobContainers().stream()
+                    .filter(item -> item.getName().equals(name)).findFirst().orElseThrow();
+            assertNull(closed.getProperties().getPublicAccess());
+        } finally {
+            client.deleteBlobContainer(name);
+        }
     }
 
     @Test

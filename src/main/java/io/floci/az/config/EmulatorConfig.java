@@ -217,6 +217,16 @@ public interface EmulatorConfig {
     }
 
     /**
+     * Whether the Blob data plane serves an anonymous request only where Azure does: a read the container's public
+     * access level allows, in an account that allows public access, and refuses setting a container's public access
+     * level in an account that does not. On from {@code parity: strict};
+     * {@code parity-overrides.strict-anonymous-access} overrides it either way.
+     */
+    default boolean strictAnonymousAccess() {
+        return parityOverrides().strictAnonymousAccess().orElse(parity().includes(ParityLevel.STRICT));
+    }
+
+    /**
      * {@code floci-az.parity-overrides}: each switch is unset by default and then follows {@link #parity()}.
      * Later phases add their own switches here.
      */
@@ -262,6 +272,9 @@ public interface EmulatorConfig {
 
         /** Default: on from {@code parity: strict}. Read through {@link EmulatorConfig#strictDiagnosticSettings()}. */
         Optional<Boolean> strictDiagnosticSettings();
+
+        /** Default: on from {@code parity: strict}. Read through {@link EmulatorConfig#strictAnonymousAccess()}. */
+        Optional<Boolean> strictAnonymousAccess();
     }
 
     /** The cloud a tenant lives in when nothing else names one. */

@@ -1,5 +1,6 @@
 package io.floci.az.services.blob;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.dataformat.xml.annotation.JacksonXmlElementWrapper;
 import tools.jackson.dataformat.xml.annotation.JacksonXmlProperty;
@@ -32,7 +33,11 @@ public class BlobModels {
     @RegisterForReflection
     public record ContainerProperties(
         @JacksonXmlProperty(localName = "Last-Modified") String LastModified,
-        @JacksonXmlProperty(localName = "Etag") String Etag
+        @JacksonXmlProperty(localName = "Etag") String Etag,
+        // "If this property isn't specified in the <properties> section, the container is private to the account
+        // owner."
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @JacksonXmlProperty(localName = "PublicAccess") String PublicAccess
     ) {}
 
     @RegisterForReflection
