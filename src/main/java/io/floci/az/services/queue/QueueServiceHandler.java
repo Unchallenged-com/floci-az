@@ -11,6 +11,7 @@ import io.floci.az.core.SignedIdentifiers;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.XmlBuilder;
 import io.floci.az.core.XmlUtils;
+import io.floci.az.core.auth.QueueTableAnonymousAccess;
 import io.floci.az.core.auth.QueueTableSasAuthorization;
 import io.floci.az.core.auth.SasGrant;
 import io.floci.az.core.auth.StorageAuthFailure;
@@ -86,12 +87,15 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
     private final Object[] messageLocks = new Object[MESSAGE_LOCK_COUNT];
 
     private final QueueTableSasAuthorization sasAuthorization;
+    private final QueueTableAnonymousAccess anonymousAccess;
 
     @Inject
     public QueueServiceHandler(StorageFactory storageFactory, EmulatorConfig config,
-                               QueueTableSasAuthorization sasAuthorization) {
+                               QueueTableSasAuthorization sasAuthorization,
+                               QueueTableAnonymousAccess anonymousAccess) {
         this.config = config;
         this.sasAuthorization = sasAuthorization;
+        this.anonymousAccess = anonymousAccess;
         this.store = storageFactory.create("queue");
         Arrays.setAll(messageLocks, i -> new Object());
     }
@@ -172,8 +176,11 @@ public class QueueServiceHandler implements AzureServiceHandler, Resettable {
                         .orElseGet(() -> StorageAuthFailure.authenticationFailed(Optional.empty())))
                 : sasAuthorization.authorize(request, queueName(path), sasGrant(method, path, query),
                         queue -> queuePolicies(request.accountName(), queue));
+        Optional<Response> anonymousRefusal = anonymousAccess.refusal(request);
         if (refusal.isPresent()) {
             response = refusal.get().xml();
+        } else if (anonymousRefusal.isPresent()) {
+            response = anonymousRefusal.get();
         } else if (path.isEmpty() || path.equals("/")) {
             if ("GET".equalsIgnoreCase(method) && "list".equals(query.get("comp"))) {
                 response = listQueues(request);

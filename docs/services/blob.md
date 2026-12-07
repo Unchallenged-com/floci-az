@@ -324,6 +324,19 @@ client that follows it stays on the emulator. A missing container is refused as 
 (`dfs`) requests are not checked. The ARM container PUT takes any `publicAccess`, whatever the account's
 setting; a value other than `Container` or `Blob` makes the container private.
 
+Queue and Table have no anonymous access (Authorize requests to Azure Storage: "Not supported"). With the
+same override, an anonymous request to either is refused, except a preflight (`OPTIONS`) request:
+
+| Version | Queue | Table |
+|---|---|---|
+| 2019-12-12 and later (Queue), 2020-12-06 and later (Table) | `401 NoAuthenticationInformation` with the same `WWW-Authenticate`, XML | the same, OData JSON |
+| none, or earlier | `403 AuthenticationFailed`, XML | `403 AuthenticationFailed`, OData JSON |
+
+The versions are the ones Authorize with Microsoft Entra ID gives: "Azure Storage Blob and Queue services
+return a bearer challenge for version 2019-12-12 and newer. Azure Storage Table service returns a bearer
+challenge for version 2020-12-06 and newer." The `403` before them is inferred; see the Queue and Table
+pages' Intentional deviations.
+
 ## Intentional deviations
 
 - **Anonymous refusals answered by inference** (`strict-anonymous-access`): the documentation gives three

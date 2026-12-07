@@ -10,6 +10,7 @@ import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.SignedIdentifiers;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.XmlBuilder;
+import io.floci.az.core.auth.QueueTableAnonymousAccess;
 import io.floci.az.core.auth.QueueTableSasAuthorization;
 import io.floci.az.core.auth.SasGrant;
 import io.floci.az.core.auth.StorageAuthFailure;
@@ -71,12 +72,15 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
 
 
     private final QueueTableSasAuthorization sasAuthorization;
+    private final QueueTableAnonymousAccess anonymousAccess;
 
     @Inject
     public TableServiceHandler(StorageFactory storageFactory, EmulatorConfig config,
-                               QueueTableSasAuthorization sasAuthorization) {
+                               QueueTableSasAuthorization sasAuthorization,
+                               QueueTableAnonymousAccess anonymousAccess) {
         this.config = config;
         this.sasAuthorization = sasAuthorization;
+        this.anonymousAccess = anonymousAccess;
         this.store = storageFactory.create("table");
         TableEntityKeys.migrateLegacyKeys(store, NS_PREFIX, objectMapper);
         TableEntityKeys.migrateTableNameCase(store, NS_PREFIX);
@@ -119,8 +123,10 @@ public class TableServiceHandler implements AzureServiceHandler, Resettable {
                 : sasAuthorization.authorize(request, sasTable(path), sasGrant(request.method(),
                         request.headers().getHeaderString(X_HTTP_METHOD), request.headers().getHeaderString("If-Match"),
                         path, query), table -> tablePolicies(request.accountName(), table));
-        if (refusal.isPresent()) {
-            return Response.fromResponse(refusal.get().odata())
+        Optional<Response> refused = refusal.map(StorageAuthFailure::odata)
+                .or(() -> anonymousAccess.refusal(request));
+        if (refused.isPresent()) {
+            return Response.fromResponse(refused.get())
                     .header("x-ms-version", request.headers().getHeaderString("x-ms-version"))
                     .header("DataServiceVersion", "3.0;")
                     .build();

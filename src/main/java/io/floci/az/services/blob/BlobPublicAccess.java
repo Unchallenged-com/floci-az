@@ -1,5 +1,7 @@
 package io.floci.az.services.blob;
 
+import io.floci.az.config.EmulatorConfig;
+import io.floci.az.core.auth.BearerChallenge;
 import io.floci.az.core.auth.StorageAuthFailure;
 import jakarta.ws.rs.core.Response;
 
@@ -18,8 +20,6 @@ final class BlobPublicAccess {
     static final String CONTAINER = "container";
     static final String BLOB = "blob";
 
-    /** "The bearer challenge is supported with service versions 2019-12-12 and newer." */
-    private static final String BEARER_CHALLENGE_VERSION = "2019-12-12";
     private static final String NOT_PERMITTED = "Public access is not permitted on this storage account.";
 
     private BlobPublicAccess() {
@@ -80,18 +80,12 @@ final class BlobPublicAccess {
      *
      * @param containerPublic whether the request's container has a public access level
      */
-    static Response refusal(String version, boolean accountAllows, boolean containerPublic, String authorizationUri) {
-        if (version != null && version.compareTo(BEARER_CHALLENGE_VERSION) >= 0) {
+    static Response refusal(String version, boolean accountAllows, boolean containerPublic, EmulatorConfig config) {
+        if (BearerChallenge.answers("blob", version)) {
             if (!accountAllows && containerPublic) {
                 return notPermitted(Response.Status.FORBIDDEN.getStatusCode()).xml();
             }
-            Response challenge = new StorageAuthFailure(Response.Status.UNAUTHORIZED.getStatusCode(),
-                    "NoAuthenticationInformation", "Server failed to authenticate the request. Please refer to the "
-                    + "information in the www-authenticate header.", Optional.empty()).xml();
-            return Response.fromResponse(challenge)
-                    .header("WWW-Authenticate", "Bearer authorization_uri=" + authorizationUri
-                            + " resource_id=https://storage.azure.com")
-                    .build();
+            return BearerChallenge.response("blob", config);
         }
         if (!accountAllows) {
             return notPermitted(Response.Status.CONFLICT.getStatusCode()).xml();

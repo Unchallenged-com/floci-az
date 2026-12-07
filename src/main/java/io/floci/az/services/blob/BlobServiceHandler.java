@@ -443,8 +443,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         LOGGER.infov("Refused anonymous {0} {1}: floci-az.parity-overrides.strict-anonymous-access is on",
                 request.method(), path);
         return Optional.of(BlobPublicAccess.refusal(request.headers().getHeaderString("x-ms-version"),
-                accountAllows, level != null, config.effectiveBaseUrl() + "/"
-                        + config.services().entra().defaultTenantId() + "/oauth2/authorize"));
+                accountAllows, level != null, config));
     }
 
     /**

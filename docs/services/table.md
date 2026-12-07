@@ -84,6 +84,11 @@ floci-az:
 
 ## Intentional deviations
 
+- **Anonymous requests are served unless `parity-overrides.strict-anonymous-access` is on**; with it,
+  they are refused as [Public access](blob.md#public-access) describes. Before the bearer challenge's
+  version, or without `x-ms-version`, the refusal is inferred: no source gives Azure's answer, and
+  floci-az answers `403 AuthenticationFailed`, the common error that carries no challenge, as for a
+  request whose credentials fail. A response captured from Azure would settle it.
 - **Shared Key signatures are verified only with `parity-overrides.strict-storage-keys`**, as are
   account SAS signatures; see [Account keys](blob.md#account-keys).
 - **The `$filter` grammar is a practical subset**: equality, numeric comparison, and basic

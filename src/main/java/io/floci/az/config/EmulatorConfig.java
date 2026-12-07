@@ -217,9 +217,10 @@ public interface EmulatorConfig {
     }
 
     /**
-     * Whether the Blob data plane serves an anonymous request only where Azure does: a read the container's public
-     * access level allows, in an account that allows public access, and refuses setting a container's public access
-     * level in an account that does not. On from {@code parity: strict};
+     * Whether the storage data planes serve an anonymous request only where Azure does: Blob a read the container's
+     * public access level allows, in an account that allows public access, and Queue and Table none; and whether Blob
+     * refuses setting a container's public access level in an account that does not allow it. On from
+     * {@code parity: strict};
      * {@code parity-overrides.strict-anonymous-access} overrides it either way.
      */
     default boolean strictAnonymousAccess() {
