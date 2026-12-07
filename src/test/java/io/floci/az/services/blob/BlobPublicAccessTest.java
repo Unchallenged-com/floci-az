@@ -116,6 +116,54 @@ class BlobPublicAccessTest {
     }
 
     @Test
+    void anAnonymousRequestWithoutAVersionIsAnsweredByTheDefaultServiceVersion() {
+        String account = "padefault";
+        createAccount(account, true);
+        String blob = "/" + account + "/private/secret.txt";
+        owner(account).queryParam("restype", "container").put("/" + account + "/private").then().statusCode(201);
+        owner(account).header("x-ms-blob-type", "BlockBlob").body("secret").put(blob).then().statusCode(201);
+        String other = "/padefaultother/private/secret.txt";
+        createAccount("padefaultother", true);
+        owner("padefaultother").queryParam("restype", "container").put("/padefaultother/private").then()
+                .statusCode(201);
+        notFound(given().get(blob));
+
+        setServiceProperties(account, "<DefaultServiceVersion>" + VERSION + "</DefaultServiceVersion>")
+                .then().statusCode(202);
+
+        serviceProperties(account).body(containsString("<DefaultServiceVersion>" + VERSION
+                + "</DefaultServiceVersion>"));
+        challenged(given().get(blob));
+        notFound(given().header("x-ms-version", OLD_VERSION).get(blob));
+        notFound(given().get(other));
+
+        // "If you omit a root element, the existing settings for the service for that functionality are preserved."
+        setServiceProperties(account, "<HourMetrics><Version>1.0</Version><Enabled>false</Enabled>"
+                + "<RetentionPolicy><Enabled>false</Enabled></RetentionPolicy></HourMetrics>").then().statusCode(202);
+        serviceProperties(account).body(containsString("<DefaultServiceVersion>" + VERSION
+                + "</DefaultServiceVersion>"));
+        challenged(given().get(blob));
+
+        setServiceProperties(account, "<DefaultServiceVersion>" + OLD_VERSION + "</DefaultServiceVersion>")
+                .then().statusCode(202);
+        notFound(given().get(blob));
+    }
+
+    @Test
+    void aDefaultServiceVersionThatIsNoServiceVersionIsRefused() {
+        String account = "padefaultbad";
+        createAccount(account, true);
+
+        for (String value : new String[] {"latest", "2008-10-26", "2025-1-5", ""}) {
+            setServiceProperties(account, "<DefaultServiceVersion>" + value + "</DefaultServiceVersion>")
+                    .then().statusCode(400).header("x-ms-error-code", "InvalidXmlNodeValue");
+        }
+        serviceProperties(account).body(not(containsString("DefaultServiceVersion")));
+        setServiceProperties(account, "<DefaultServiceVersion>2008-10-27</DefaultServiceVersion>")
+                .then().statusCode(202);
+    }
+
+    @Test
     void theAccountSettingOverridesTheContainersAndRefusesOpeningThem() {
         String account = "paaccount";
         createAccount(account, true);
@@ -250,6 +298,19 @@ class BlobPublicAccessTest {
     /** An anonymous request at a version with the bearer challenge. */
     private static RequestSpecification anonymous() {
         return given().header("x-ms-version", VERSION);
+    }
+
+    /** Set Blob Service Properties with the given root elements only. */
+    private static Response setServiceProperties(String account, String elements) {
+        return owner(account).queryParams("restype", "service", "comp", "properties").contentType("application/xml")
+                .body("<?xml version=\"1.0\" encoding=\"utf-8\"?><StorageServiceProperties>" + elements
+                        + "</StorageServiceProperties>")
+                .put("/" + account);
+    }
+
+    private static ValidatableResponse serviceProperties(String account) {
+        return owner(account).queryParams("restype", "service", "comp", "properties").get("/" + account)
+                .then().statusCode(200);
     }
 
     private static RequestSpecification containerAcl(RequestSpecification request) {

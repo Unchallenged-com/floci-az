@@ -11,6 +11,7 @@ import io.floci.az.core.SignedIdentifiers;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.SyntheticHttpHeaders;
 import io.floci.az.core.XmlBuilder;
+import io.floci.az.core.XmlParser;
 import io.floci.az.core.XmlUtils;
 import io.floci.az.core.auth.StorageAuthFailure;
 import io.floci.az.core.auth.StorageSasAuthorization;
@@ -35,6 +36,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.DateTimeException;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
@@ -79,6 +81,11 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private static final String ACCESS_TIER_CHANGE_TIME_KEY = "AccessTierChangeTime";
     /** The container's public access level, from Set Container ACL's {@code x-ms-blob-public-access}. */
     private static final String PUBLIC_ACCESS_KEY = "BlobPublicAccess";
+    /** Each account's Blob service properties that floci-az keeps: its {@code DefaultServiceVersion}. */
+    private static final String SERVICE_PROPERTIES_PREFIX = "__service__:";
+    private static final String DEFAULT_SERVICE_VERSION_KEY = "DefaultServiceVersion";
+    /** "Possible values include version 2008-10-27 and later." */
+    private static final String FIRST_SERVICE_VERSION = "2008-10-27";
     /** The permissions a container's stored access policy may hold: those of a container, directory or blob SAS. */
     private static final String CONTAINER_SAS_PERMISSIONS = "racwdxyltfmeopi";
     private static final String CUSTOMER_PROVIDED_KEY_SHA256 = "CustomerProvidedKeySha256";
@@ -190,9 +197,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 response = submitBatch(request, null);
             } else if ("service".equals(query.get("restype")) && "properties".equals(query.get("comp"))) {
                 if ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)) {
-                    response = getBlobServiceProperties();
+                    response = getBlobServiceProperties(request);
                 } else if ("PUT".equalsIgnoreCase(method)) {
-                    response = Response.accepted().build();
+                    response = setBlobServiceProperties(request);
                 } else {
                     response = notImplemented();
                 }
@@ -442,7 +449,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         }
         LOGGER.infov("Refused anonymous {0} {1}: floci-az.parity-overrides.strict-anonymous-access is on",
                 request.method(), path);
-        return Optional.of(BlobPublicAccess.refusal(request.headers().getHeaderString("x-ms-version"),
+        return Optional.of(BlobPublicAccess.refusal(requestVersion(request),
                 accountAllows, level != null, config.effectiveBaseUrl() + "/"
                         + config.services().entra().defaultTenantId() + "/oauth2/authorize"));
     }
@@ -560,8 +567,62 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 && request.headers().getHeaderString("x-ms-rename-source") == null;
     }
 
-    private Response getBlobServiceProperties() {
-        String xml = new XmlBuilder()
+    /**
+     * The version an anonymous request is processed with: its {@code x-ms-version}, or else, as Versioning for the
+     * Azure Storage services says, the default "set by using Set Blob Service Properties"; null when neither is set,
+     * where "the service uses the earliest possible version to process the request".
+     */
+    private String requestVersion(AzureRequest request) {
+        String version = request.headers().getHeaderString("x-ms-version");
+        return version != null ? version : defaultServiceVersion(request.accountName()).orElse(null);
+    }
+
+    private Optional<String> defaultServiceVersion(String accountName) {
+        return store.get(SERVICE_PROPERTIES_PREFIX + accountName)
+                .map(properties -> properties.metadata().get(DEFAULT_SERVICE_VERSION_KEY));
+    }
+
+    /**
+     * Set Blob Service Properties keeps {@code DefaultServiceVersion}, "the default version to use for requests to
+     * Blob Storage if an incoming request's version isn't specified"; the other elements are accepted and not kept.
+     * "If you omit a root element, the existing settings for the service for that functionality are preserved." A
+     * value that is no service version, a {@code YYYY-MM-DD} date from 2008-10-27 on, is refused with
+     * {@code 400 InvalidXmlNodeValue}.
+     */
+    private Response setBlobServiceProperties(AzureRequest request) {
+        String body;
+        try {
+            body = new String(request.bodyStream().readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return new AzureErrorResponse("InvalidXmlDocument", "XML specified is not syntactically valid.")
+                    .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
+        if (!XmlParser.childElementNames(body, "StorageServiceProperties").contains(DEFAULT_SERVICE_VERSION_KEY)) {
+            return Response.accepted().build();
+        }
+        String version = XmlParser.extractFirst(body, DEFAULT_SERVICE_VERSION_KEY, "").trim();
+        if (!isServiceVersion(version)) {
+            return new AzureErrorResponse("InvalidXmlNodeValue", "The value provided for one of the XML nodes in "
+                    + "the request body was not in the correct format.")
+                    .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
+        store.put(SERVICE_PROPERTIES_PREFIX + request.accountName(), new StoredObject("", new byte[0],
+                Map.of(DEFAULT_SERVICE_VERSION_KEY, version), Instant.now(), etags.next()));
+        return Response.accepted().build();
+    }
+
+    private static boolean isServiceVersion(String value) {
+        try {
+            return value.matches("\\d{4}-\\d{2}-\\d{2}")
+                    && !LocalDate.parse(value).isBefore(LocalDate.parse(FIRST_SERVICE_VERSION));
+        } catch (DateTimeException e) {
+            return false;
+        }
+    }
+
+    private Response getBlobServiceProperties(AzureRequest request) {
+        String defaultVersion = defaultServiceVersion(request.accountName()).orElse(null);
+        XmlBuilder xml = new XmlBuilder()
             .start("StorageServiceProperties")
                 .start("Logging")
                     .elem("Version", "1.0")
@@ -579,11 +640,15 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     .elem("Version", "1.0")
                     .elem("Enabled", "false")
                     .start("RetentionPolicy").elem("Enabled", "false").end("RetentionPolicy")
-                .end("MinuteMetrics")
+                .end("MinuteMetrics");
+        if (defaultVersion != null) {
+            xml.elem(DEFAULT_SERVICE_VERSION_KEY, defaultVersion);
+        }
+        String body = xml
                 .start("StaticWebsite").elem("Enabled", "false").end("StaticWebsite")
             .end("StorageServiceProperties")
             .build();
-        return Response.ok(xml, "application/xml").build();
+        return Response.ok(body, "application/xml").build();
     }
 
     /**

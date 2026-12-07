@@ -139,6 +139,11 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   `.../blobServices/default` keeps the `properties` of its last `PUT` (versioning, delete retention, CORS and
   the rest), which replace the ones set before; until one is set its `GET` answers empty `properties`. Both go
   with the account when it is deleted. The rules are stored, not run: no blob is tiered or deleted by a policy
+- **Default service version**: Set Blob Service Properties (`?restype=service&comp=properties`) keeps
+  `DefaultServiceVersion`, and Get Blob Service Properties returns it once set; a Set that leaves it out
+  keeps it. A value that is not a `YYYY-MM-DD` version from `2008-10-27` on is `400 InvalidXmlNodeValue`.
+  It is the version of an anonymous request that sends no `x-ms-version` ([Public access](#public-access)).
+  It is the data plane's own: the ARM `blobServices/default` `defaultServiceVersion` does not set it
 - **Not-found semantics**: missing blob/container returns the Azure `404 BlobNotFound` /
   `ContainerNotFound` XML error shape
 
@@ -311,8 +316,9 @@ Create Container or Set Container ACL with a public access level is refused with
 `409 PublicAccessNotPermitted`; making a container private is always allowed. An account ARM does not
 hold has no such setting, so its containers alone decide.
 
-A refused anonymous request is answered by the version it names in `x-ms-version` (an anonymous request
-that names none is processed with "the earliest possible version"):
+A refused anonymous request is answered by the version it names in `x-ms-version`. One that names none
+is processed with the account's default service version, set by Set Blob Service Properties, or, without
+one, with "the earliest possible version":
 
 | Version | Account allows public access | Account disallows it |
 |---|---|---|
@@ -326,6 +332,12 @@ setting; a value other than `Container` or `Blob` makes the container private.
 
 ## Intentional deviations
 
+- **`DefaultServiceVersion` refusal by inference**: Set Blob Service Properties documents "Possible values
+  include version 2008-10-27 and later" but no error for another value; floci-az refuses one with
+  `400 InvalidXmlNodeValue`, the common error for "The value provided for one of the XML nodes in the
+  request body was not in the correct format". Only the version of an anonymous request depends on the
+  default, as no other behavior is gated by `x-ms-version`; Set Blob Service Properties keeps no other
+  element. A response captured from Azure would settle the refusal.
 - **Anonymous refusals answered by inference** (`strict-anonymous-access`): the documentation gives three
   of these answers only in part, and no captured response settles them. A container still configured public
   in an account that disallows public access, at version 2019-12-12 or later, answers `403` with the code

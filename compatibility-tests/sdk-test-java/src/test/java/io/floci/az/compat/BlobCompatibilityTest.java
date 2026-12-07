@@ -1106,6 +1106,14 @@ class BlobCompatibilityTest {
         assertNotNull(props.getMinuteMetrics());
     }
 
+    @Test
+    @DisplayName("service properties: the default service version set by setProperties is read back")
+    void defaultServiceVersionIsKept() {
+        client.setProperties(new BlobServiceProperties().setDefaultServiceVersion("2025-01-05"));
+
+        assertEquals("2025-01-05", client.getProperties().getDefaultServiceVersion());
+    }
+
     // --- Leases (the WebJobs/Durable Functions host backplane primitive) ---
 
     private BlobClient leasedBlob(BlobContainerClient container, String blobName) {
