@@ -326,6 +326,15 @@ setting; a value other than `Container` or `Blob` makes the container private.
 
 ## Intentional deviations
 
+- **Anonymous refusals answered by inference** (`strict-anonymous-access`): the documentation gives three
+  of these answers only in part, and no captured response settles them. A container still configured public
+  in an account that disallows public access, at version 2019-12-12 or later, answers `403` with the code
+  `PublicAccessNotPermitted`: the status is documented, the code is the one the PublicAccessNotPermitted
+  troubleshooting page ties to the account's setting. Create Container or Set Container ACL with a level on
+  such an account answers `409`: the error is documented, the status is the one documented for the anonymous
+  read the same setting refuses. An anonymous read refused before the bearer challenge in an account that allows
+  public access answers `404` with the code `ResourceNotFound`: the status is documented, the code is the
+  generic one for `404`. A response captured from Azure for each case would settle it.
 - **Access tiers**: Archive and Smart tiers, archive rehydration, premium page blob tiers and
   setting a tier on a blob version are not implemented. An upload requesting Archive now returns
   `501` instead of accepting and ignoring the tier. Tier behavior is not gated by `x-ms-version`.
