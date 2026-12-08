@@ -188,7 +188,12 @@ floci-az:
 
 `auth.mode` is not read by any service today. Setting it to `strict` does not turn on Shared Key
 signature validation: `parity-overrides.strict-storage-keys` does. Every SAS the Blob service serves
-is validated against the account's keys whatever either setting says
+is validated against the account's keys whatever either setting says. With
+`parity-overrides.strict-storage-keys`, the Queue and Table services also verify every SAS's
+signature (a service SAS over the service's string to sign) and refuse one that does not grant the
+operation (an account SAS its `ss`, `srt` and permission, a service SAS its permission, and no SAS an
+access policy), and every SAS, Blob's included, must allow the caller's IPv4 address (`sip`) and
+protocol (`spr`). These refusals use Azure's SAS error codes, such as `AuthorizationPermissionMismatch`
 ([Account keys](../../services/blob.md#account-keys)).
 
 An account's `key1` is configured per account (independent of `auth.mode`); its `key2` is random:

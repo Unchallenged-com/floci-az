@@ -145,7 +145,9 @@ floci-az:
     # strict-storage-keys: true     # FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_KEYS; default on from strict.
     #                               # Blob, Queue and Table refuse a Shared Key, Shared Key Lite or account SAS
     #                               # request no current account key signed (403 AuthenticationFailed);
-    #                               # Queue and Table also refuse a SAS outside its start and expiry time
+    #                               # Queue and Table also verify service SAS signatures, refuse a SAS
+    #                               # outside its start and expiry time or that does not grant the
+    #                               # operation; every SAS must allow the caller's sip and spr
     # strict-diagnostic-settings: true # FLOCI_AZ_PARITY_OVERRIDES_STRICT_DIAGNOSTIC_SETTINGS; default on from strict.
     #                               # A diagnostic setting with a category its scope does not offer, retention,
     #                               # or a data sink another setting of the resource uses for the same category
