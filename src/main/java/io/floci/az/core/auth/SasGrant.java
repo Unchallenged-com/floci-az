@@ -11,7 +11,8 @@ import java.util.List;
  *
  * @param resourceType          {@code s} for the service, {@code c} for a queue or table, {@code o} for messages
  *                              and entities
- * @param accountPermissions    the account SAS permission sets, any one of which grants the operation
+ * @param accountPermissions    the account SAS permission sets, any one of which grants the operation; empty when
+ *                              no account SAS grants it
  * @param servicePermissions    the service SAS permission sets; empty when "a service SAS can't grant access" to it
  */
 public record SasGrant(char resourceType, List<String> accountPermissions, List<String> servicePermissions) {

@@ -16,8 +16,8 @@ import java.util.Optional;
  * account SAS's signature, and every SAS's {@code sip} and {@code spr}.
  *
  * <ul>
- *   <li>An account SAS must grant the service ({@code ss}), the resource type ({@code srt}) and the permission of
- *       the operation, in that order.</li>
+ *   <li>An account SAS must address an operation an account SAS can grant, then grant the service ({@code ss}), the
+ *       resource type ({@code srt}) and the permission of the operation, in that order.</li>
  *   <li>A service SAS must be signed by one of the account's keys over the service's string to sign (Create a
  *       service SAS, version 2015-04-05 and later), name the table the request addresses ({@code tn}), address an
  *       operation a service SAS can grant, and hold its permission.</li>
@@ -52,6 +52,10 @@ public class QueueTableSasAuthorization {
         StorageSasToken token = context.storageSas().get();
         boolean table = "table".equals(request.serviceType());
         if (token.isAccountSas()) {
+            if (grant.accountPermissions().isEmpty()) {
+                // No account SAS permission grants it: "Other authorization errors", as for a service SAS.
+                return Optional.of(StorageAuthFailure.authorizationFailure());
+            }
             if (token.services().indexOf(table ? 't' : 'q') < 0) {
                 return Optional.of(StorageAuthFailure.serviceMismatch());
             }

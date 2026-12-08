@@ -84,6 +84,36 @@ class QueueTableSasTest {
     }
 
     @Test
+    void noSasReadsOrWritesAQueueOrTableAccessPolicy() throws Exception {
+        String account = "qtsasaclacct";
+        String key = createAccount(account);
+        String queue = "/" + account + "-queue/guarded";
+        given().put(queue).then().statusCode(201);
+        given().contentType("application/json").body("{\"TableName\":\"Guarded\"}")
+                .post("/" + account + "-table/Tables").then().statusCode(201);
+        String table = "/" + account + "-table/Guarded";
+        String policies = "<?xml version=\"1.0\" encoding=\"utf-8\"?><SignedIdentifiers/>";
+
+        refused(given().queryParams(queueSas(account, "guarded", "raup", null, key)).queryParam("comp", "acl")
+                .get(queue), "AuthorizationFailure");
+        refused(given().queryParams(queueSas(account, "guarded", "raup", null, key)).queryParam("comp", "acl")
+                .body(policies).put(queue), "AuthorizationFailure");
+        refused(given().queryParams(accountSas(account, "q", "sco", "rwdlacup", null, key))
+                .queryParam("comp", "acl").get(queue), "AuthorizationFailure");
+        refused(given().queryParams(accountSas(account, "q", "sco", "rwdlacup", null, key))
+                .queryParam("comp", "acl").body(policies).put(queue), "AuthorizationFailure");
+
+        refused(given().queryParams(tableSas(account, "Guarded", "raud", key)).queryParam("comp", "acl")
+                .get(table), "AuthorizationFailure");
+        refused(given().queryParams(tableSas(account, "Guarded", "raud", key)).queryParam("comp", "acl")
+                .body(policies).put(table), "AuthorizationFailure");
+        refused(given().queryParams(accountSas(account, "t", "sco", "rwdlacu", null, key))
+                .queryParam("comp", "acl").get(table), "AuthorizationFailure");
+        refused(given().queryParams(accountSas(account, "t", "sco", "rwdlacu", null, key))
+                .queryParam("comp", "acl").body(policies).put(table), "AuthorizationFailure");
+    }
+
+    @Test
     void sipAndSprAreCheckedOnEverySas() throws Exception {
         String account = "qtsasipacct";
         String key = createAccount(account);

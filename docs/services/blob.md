@@ -251,7 +251,7 @@ as for the Azure storage emulators.
 
 With the switch, a Queue or Table SAS must grant the operation, as the account SAS and service SAS
 operation tables say: a service SAS can't create, delete or list queues and tables, clear a queue or write its
-metadata, and no SAS reads or writes an access policy (`403 AuthorizationFailure`). An upsert needs `a` and
+metadata, and no SAS, account or service, reads or writes an access policy (`403 AuthorizationFailure`). An upsert needs `a` and
 `u`. A table service SAS covers the table its `tn` names. Refusals are Azure's SAS error codes
 (`AuthorizationPermissionMismatch`, `AuthorizationServiceMismatch`, `AuthorizationResourceTypeMismatch`,
 `AuthorizationSourceIPMismatch`, `AuthorizationProtocolMismatch`), with the request id and time in the message.
