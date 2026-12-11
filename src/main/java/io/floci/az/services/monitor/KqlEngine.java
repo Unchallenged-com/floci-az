@@ -5,19 +5,33 @@ import java.time.Instant;
 import java.time.Period;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
 public class KqlEngine {
 
     private static final Pattern AGO_PATTERN = Pattern.compile("(?i)ago\\((\\d+)([a-zA-Z]+)\\)");
     private static final Pattern DATETIME_PATTERN = Pattern.compile("(?i)datetime\\(([^)]+)\\)");
+
+    /** An identifier, or its quoted form {@code ['name']} or {@code ["name"]} (Entity names). */
+    private static final String IDENTIFIER = "(?:[A-Za-z_][A-Za-z0-9_]*|\\['[^']*'\\]|\\[\"[^\"]*\"\\])";
+
+    /** The column a path starts from. */
+    private static final Pattern PATH_HEAD = Pattern.compile(IDENTIFIER);
+
+    /**
+     * One accessor of a path: {@code .key} (group 1), {@code ['key']}, {@code ["key"]}, {@code .['key']} (group 2,
+     * quoted), or an array index {@code [n]}, {@code [-n]}, {@code [(-n)]} (group 3).
+     */
+    private static final Pattern PATH_ACCESSOR = Pattern.compile(
+        "\\.([A-Za-z_][A-Za-z0-9_]*)|\\.?\\[\\s*('[^']*'|\"[^\"]*\")\\s*\\]|\\[\\s*\\(?\\s*(-?\\d+)\\s*\\)?\\s*\\]");
+
+    /** {@code Name = Expression} in a {@code project} list, the column named by the caller. */
+    private static final Pattern NAMED_COLUMN = Pattern.compile("(" + IDENTIFIER + ")\\s*=(?!=)\\s*(.+)", Pattern.DOTALL);
 
     public static class KqlResult {
         public String tableName;
@@ -48,6 +62,7 @@ public class KqlEngine {
 
         // Process operators in sequence
         List<String> projectedColumns = null;
+        List<String> projectedExpressions = null;
         int limit = -1;
 
         for (int i = 1; i < parts.length; i++) {
@@ -57,9 +72,18 @@ public class KqlEngine {
                 currentRecords = evaluateWhere(currentRecords, condition);
             } else if (operatorPart.startsWith("project ")) {
                 String colsStr = operatorPart.substring(8).trim();
-                projectedColumns = Arrays.stream(colsStr.split(","))
-                        .map(String::trim)
-                        .collect(Collectors.toList());
+                projectedColumns = new ArrayList<>();
+                projectedExpressions = new ArrayList<>();
+                for (String item : splitTopLevel(colsStr)) {
+                    Matcher named = NAMED_COLUMN.matcher(item);
+                    if (named.matches()) {
+                        projectedColumns.add(unquoteIdentifier(named.group(1)));
+                        projectedExpressions.add(named.group(2).trim());
+                    } else {
+                        projectedColumns.add(item);
+                        projectedExpressions.add(item);
+                    }
+                }
             } else if (operatorPart.startsWith("take ") || operatorPart.startsWith("limit ")) {
                 String limitStr = operatorPart.substring(operatorPart.startsWith("take ") ? 5 : 6).trim();
                 try {
@@ -84,6 +108,7 @@ public class KqlEngine {
 
         // Determine columns
         List<String> columns = projectedColumns;
+        List<String> expressions = projectedExpressions;
         if (columns == null) {
             // If no project operator, collect all keys present in the records
             Set<String> allKeys = new LinkedHashSet<>();
@@ -99,8 +124,8 @@ public class KqlEngine {
         List<List<Object>> rows = new ArrayList<>();
         for (Map<String, Object> rec : currentRecords) {
             List<Object> row = new ArrayList<>();
-            for (String col : columns) {
-                row.add(rec.get(col));
+            for (int c = 0; c < columns.size(); c++) {
+                row.add(expressions == null ? rec.get(columns.get(c)) : valueOf(rec, expressions.get(c)));
             }
             rows.add(row);
         }
@@ -135,22 +160,121 @@ public class KqlEngine {
 
         List<Map<String, Object>> result = new ArrayList<>();
         for (Map<String, Object> rec : records) {
-            Object actualVal = rec.get(field);
-            if (actualVal == null) {
-                // Try case-insensitive lookup
-                for (Map.Entry<String, Object> entry : rec.entrySet()) {
-                    if (entry.getKey().equalsIgnoreCase(field)) {
-                        actualVal = entry.getValue();
-                        break;
-                    }
-                }
-            }
+            Object actualVal = valueOf(rec, field);
 
             if (compare(actualVal, op, targetVal)) {
                 result.add(rec);
             }
         }
         return result;
+    }
+
+    /**
+     * The value {@code expression} names in {@code rec}: a column, or a path into a dynamic column. "To subscript a
+     * dictionary, use either the dot notation ({@code dict.key}) or the brackets notation ({@code dict["key"]})", and
+     * {@code arr[index]} an array, a negative index counting from its end (the dynamic data type's accessors). A
+     * path through a value that is not a property bag or an array, or to a key or index it does not have, is null.
+     * The column is looked up as it is named, then in any case; the keys of a property bag as they are named.
+     */
+    static Object valueOf(Map<String, Object> rec, String expression) {
+        List<Object> path = parsePath(expression.trim());
+        if (path == null) {
+            return column(rec, expression.trim());
+        }
+        Object value = column(rec, (String) path.get(0));
+        for (int i = 1; i < path.size() && value != null; i++) {
+            Object step = path.get(i);
+            if (step instanceof String key) {
+                value = value instanceof Map<?, ?> bag ? bag.get(key) : null;
+            } else if (value instanceof List<?> array) {
+                int index = (Integer) step;
+                int at = index < 0 ? array.size() + index : index;
+                value = at >= 0 && at < array.size() ? array.get(at) : null;
+            } else {
+                value = null;
+            }
+        }
+        return value;
+    }
+
+    private static Object column(Map<String, Object> rec, String name) {
+        Object value = rec.get(name);
+        if (value == null) {
+            for (Map.Entry<String, Object> entry : rec.entrySet()) {
+                if (entry.getKey().equalsIgnoreCase(name)) {
+                    return entry.getValue();
+                }
+            }
+        }
+        return value;
+    }
+
+    /**
+     * The column name and the accessors of a path ({@code Properties_d.resource}, {@code d['a b'][0]},
+     * {@code d.['where']}): the column first, then a {@code String} per key and an {@code Integer} per index. Null
+     * when the expression is not a path, which is then read as a column name.
+     */
+    static List<Object> parsePath(String expression) {
+        Matcher head = PATH_HEAD.matcher(expression);
+        if (!head.lookingAt()) {
+            return null;
+        }
+        List<Object> path = new ArrayList<>();
+        path.add(unquoteIdentifier(head.group()));
+        Matcher accessor = PATH_ACCESSOR.matcher(expression);
+        int at = head.end();
+        while (at < expression.length()) {
+            accessor.region(at, expression.length());
+            if (!accessor.lookingAt()) {
+                return null;
+            }
+            if (accessor.group(1) != null) {
+                path.add(accessor.group(1));
+            } else if (accessor.group(2) != null) {
+                path.add(unquoteString(accessor.group(2)));
+            } else {
+                path.add(Integer.parseInt(accessor.group(3)));
+            }
+            at = accessor.end();
+        }
+        return path;
+    }
+
+    /** {@code ['name']} or {@code ["name"]}, the quoted form of an identifier, without its quotes. */
+    private static String unquoteIdentifier(String identifier) {
+        return identifier.startsWith("[") ? unquoteString(identifier.substring(1, identifier.length() - 1))
+            : identifier;
+    }
+
+    private static String unquoteString(String literal) {
+        return literal.substring(1, literal.length() - 1);
+    }
+
+    /** The items of a comma-separated list, split on the commas outside quotes, brackets and parentheses. */
+    private static List<String> splitTopLevel(String list) {
+        List<String> items = new ArrayList<>();
+        int depth = 0;
+        char quote = 0;
+        int start = 0;
+        for (int i = 0; i < list.length(); i++) {
+            char c = list.charAt(i);
+            if (quote != 0) {
+                if (c == quote) {
+                    quote = 0;
+                }
+            } else if (c == '\'' || c == '"') {
+                quote = c;
+            } else if (c == '[' || c == '(') {
+                depth++;
+            } else if (c == ']' || c == ')') {
+                depth--;
+            } else if (c == ',' && depth == 0) {
+                items.add(list.substring(start, i).trim());
+                start = i + 1;
+            }
+        }
+        items.add(list.substring(start).trim());
+        return items;
     }
 
     private static String[] splitCondition(String cond) {

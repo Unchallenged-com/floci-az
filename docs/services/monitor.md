@@ -280,10 +280,16 @@ local dashboards typically make:
 
 | Operator | Notes |
 |---|---|
-| `where <expr>` | comparisons `==`, `!=`, `>`, `<`, `>=`, `<=` against string/number/datetime columns |
-| `project <cols>` | comma-separated column projection |
+| `where <expr>` | comparisons `==`, `!=`, `>`, `<`, `>=`, `<=` against string/number/datetime columns, or paths into dynamic columns |
+| `project <cols>` | comma-separated column projection; `Name = <path>` names a column taken from a path into a dynamic column |
 | `take N` / `limit N` | row cap |
 | `timespan` | request-level `timespan` (ISO-8601 duration such as `PT1H`, or a start/end range) filters by `TimeGenerated` before the query runs |
+
+A path into a dynamic column takes the dynamic data type's accessors: a key with the dot notation
+(`Properties_d.resource`) or the brackets notation (`Properties_d["status code"]`, `.['where']`), an array element
+by its index (`tags[0]`, or from its end, `tags[-1]`), chained (`Authorization_d.evidence.role`). A path to a key or
+an element the value does not have is null. A path projected without a name takes the path's text as its column
+name.
 
 Column types in the response are inferred from the data (`datetime` for `TimeGenerated`, `bool`,
 `long`, `real`, otherwise `string`).
