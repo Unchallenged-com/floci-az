@@ -8,6 +8,9 @@ import jakarta.ws.rs.core.Response;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.temporal.ChronoUnit;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -15,7 +18,10 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * {@code PATCH v1.0/servicePrincipals/{id}} and {@code PATCH v1.0/servicePrincipals(appId='{appId}')}: the
+ * {@code GET} and {@code PATCH v1.0/servicePrincipals/{id}} and {@code servicePrincipals(appId='{appId}')}. A read
+ * answers Graph's default properties of a service principal, its {@code accountEnabled} included, overlaid with the
+ * properties it was written with; the ones it takes from its application ({@code appDisplayName},
+ * {@code signInAudience}) come from the application of its {@code appId} in the same tenant. On a patch the
  * properties named are replaced and the rest kept. {@code accountEnabled: false} disables the principal, and the
  * token endpoint then refuses its application under {@code validate-client-credentials}.
  */
@@ -29,12 +35,15 @@ final class GraphServicePrincipals {
     private final ObjectMapper mapper;
     private final GraphResponses responses;
     private final String tenantId;
+    private final String graphBase;
 
-    GraphServicePrincipals(GraphDirectoryStore store, ObjectMapper mapper, GraphResponses responses, String tenantId) {
+    GraphServicePrincipals(GraphDirectoryStore store, ObjectMapper mapper, GraphResponses responses, String tenantId,
+                           String graphBase) {
         this.store = store;
         this.mapper = mapper;
         this.responses = responses;
         this.tenantId = tenantId;
+        this.graphBase = graphBase;
     }
 
     /** Routes a {@code servicePrincipals} path that names one principal; null when the path does not. */
@@ -51,10 +60,90 @@ final class GraphServicePrincipals {
         } else {
             return null;
         }
-        if (!request.method().equals("PATCH")) {
-            return responses.methodNotAllowed();
+        return switch (request.method()) {
+            case "GET" -> get(key, appId);
+            case "PATCH" -> patch(request, key, appId);
+            default -> responses.methodNotAllowed();
+        };
+    }
+
+    private Optional<DirectoryObject> find(String key, boolean appId) {
+        return appId
+                ? store.findByAlternateKey(tenantId, DirectoryEntitySet.SERVICE_PRINCIPALS, "appId", key)
+                : store.get(tenantId, DirectoryEntitySet.SERVICE_PRINCIPALS, key);
+    }
+
+    private Response get(String key, boolean appId) {
+        Optional<DirectoryObject> principal = find(key, appId);
+        if (principal.isEmpty()) {
+            return responses.notFound(key);
         }
-        return patch(request, key, appId);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("@odata.context", graphBase + "$metadata#servicePrincipals/$entity");
+        body.putAll(servicePrincipal(principal.get()));
+        return responses.json(200, body);
+    }
+
+    /** The default properties of a service principal, in the order Graph answers them. */
+    private Map<String, Object> servicePrincipal(DirectoryObject principal) {
+        String appId = principal.text("appId");
+        Optional<DirectoryObject> application =
+                store.findByAlternateKey(tenantId, DirectoryEntitySet.APPLICATIONS, "appId", appId);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("id", principal.id());
+        body.put("deletedDateTime", null);
+        body.put("accountEnabled", true);
+        body.put("alternativeNames", List.of());
+        body.put("appDisplayName", application.map(a -> a.text("displayName")).orElse(principal.text("displayName")));
+        body.put("appDescription", null);
+        body.put("appId", appId);
+        body.put("applicationTemplateId", null);
+        body.put("appOwnerOrganizationId", application.isPresent() ? tenantId : null);
+        body.put("appRoleAssignmentRequired", false);
+        body.put("createdByAppId", null);
+        body.put("createdDateTime", principal.created() == null ? null
+                : principal.created().truncatedTo(ChronoUnit.SECONDS).toString());
+        body.put("description", null);
+        body.put("disabledByMicrosoftStatus", null);
+        body.put("displayName", principal.text("displayName"));
+        body.put("homepage", null);
+        body.put("isDisabled", null);
+        body.put("loginUrl", null);
+        body.put("logoutUrl", null);
+        body.put("notes", null);
+        body.put("notificationEmailAddresses", List.of());
+        body.put("preferredSingleSignOnMode", null);
+        body.put("preferredTokenSigningKeyThumbprint", null);
+        body.put("replyUrls", List.of());
+        body.put("servicePrincipalNames", List.of(appId));
+        body.put("servicePrincipalType", "Application");
+        body.put("signInAudience", application.map(a -> a.text("signInAudience")).orElse("AzureADMyOrg"));
+        body.put("tags", List.of());
+        body.put("tokenEncryptionKeyId", null);
+        body.put("samlSingleSignOnSettings", null);
+        body.put("addIns", List.of());
+        body.put("appRoles", List.of());
+        Map<String, Object> info = new LinkedHashMap<>();
+        for (String property : List.of("logoUrl", "marketingUrl", "privacyStatementUrl", "supportUrl",
+                "termsOfServiceUrl")) {
+            info.put(property, null);
+        }
+        body.put("info", info);
+        body.put("keyCredentials", List.of());
+        body.put("oauth2PermissionScopes", List.of());
+        body.put("passwordCredentials", List.of());
+        body.put("resourceSpecificApplicationPermissions", List.of());
+        Map<String, Object> publisher = new LinkedHashMap<>();
+        publisher.put("displayName", null);
+        publisher.put("verifiedPublisherId", null);
+        publisher.put("addedDateTime", null);
+        body.put("verifiedPublisher", publisher);
+        principal.props().properties().iterator().forEachRemaining(field -> {
+            if (!READ_ONLY.contains(field.getKey())) {
+                body.put(field.getKey(), mapper.convertValue(field.getValue(), Object.class));
+            }
+        });
+        return body;
     }
 
     private Response patch(AzureRequest request, String key, boolean appId) {
@@ -73,9 +162,7 @@ final class GraphServicePrincipals {
             return responses.badRequest(invalidValue("displayName"));
         }
         synchronized (store) {
-            Optional<DirectoryObject> current = appId
-                    ? store.findByAlternateKey(tenantId, DirectoryEntitySet.SERVICE_PRINCIPALS, "appId", key)
-                    : store.get(tenantId, DirectoryEntitySet.SERVICE_PRINCIPALS, key);
+            Optional<DirectoryObject> current = find(key, appId);
             if (current.isEmpty()) {
                 return responses.notFound(key);
             }

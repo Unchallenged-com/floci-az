@@ -4,6 +4,7 @@ import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
 import io.floci.az.core.JacksonConfig;
+import io.floci.az.core.auth.BearerClaims;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.directory.AzureDirectory;
@@ -48,8 +49,10 @@ import java.util.function.Predicate;
  *   <li>{@code GET} / {@code POST v1.0/users}, {@code GET} / {@code PATCH} / {@code DELETE v1.0/users/{id}} and
  *       {@code POST v1.0/users/{id}/revokeSignInSessions}: list, create, read, update and delete users, and revoke
  *       their sessions ({@link GraphUsers})</li>
- *   <li>{@code PATCH v1.0/servicePrincipals/{id}} and {@code servicePrincipals(appId='...')}: update a service
- *       principal, {@code accountEnabled} included ({@link GraphServicePrincipals})</li>
+ *   <li>{@code GET} / {@code PATCH v1.0/servicePrincipals/{id}} and {@code servicePrincipals(appId='...')}: read
+ *       and update a service principal, {@code accountEnabled} included ({@link GraphServicePrincipals})</li>
+ *   <li>{@code GET v1.0/me} and {@code POST v1.0/me/revokeSignInSessions}: the signed-in user of a delegated
+ *       token</li>
  *   <li>{@code POST v1.0/users/{id}/getMemberGroups} — transitive group membership (direct only;
  *       no nested-group support yet)</li>
  *   <li>{@code POST v1.0/groups/{id}/members/$ref} — add a member</li>
@@ -116,6 +119,9 @@ public class GraphServiceHandler implements AzureServiceHandler {
                     ? groups().delete(segments[1])
                     : methodNotAllowed();
         }
+        if ("me".equals(segments[0])) {
+            return me(request, segments);
+        }
         if (segments.length == 1 && "users".equals(segments[0])) {
             return switch (request.method()) {
                 case "GET" -> users().list(request);
@@ -136,8 +142,8 @@ public class GraphServiceHandler implements AzureServiceHandler {
                     ? users().revokeSignInSessions(segments[1])
                     : methodNotAllowed();
         }
-        Response servicePrincipal = new GraphServicePrincipals(store, mapper, new GraphResponses(mapper), tenantId())
-                .handle(request, segments);
+        Response servicePrincipal = new GraphServicePrincipals(store, mapper, new GraphResponses(mapper), tenantId(),
+                graphBase(tenantId())).handle(request, segments);
         if (servicePrincipal != null) {
             return servicePrincipal;
         }
@@ -167,6 +173,30 @@ public class GraphServiceHandler implements AzureServiceHandler {
     }
 
     // ── Endpoints ────────────────────────────────────────────────────────────────
+
+    /**
+     * {@code GET v1.0/me} and {@code POST v1.0/me/revokeSignInSessions}: the user the bearer token signed in, as
+     * {@code users/{id}} answers it. {@code /me} needs a delegated token: one for an application is refused as Graph
+     * refuses it, and a request without a token as Graph answers an empty one.
+     */
+    private Response me(AzureRequest request, String[] segments) {
+        boolean read = segments.length == 1;
+        if (!read && (segments.length > 2 || !"revokeSignInSessions".equals(segments[1]))) {
+            return notFound("Unsupported Graph endpoint: v1.0/" + String.join("/", segments));
+        }
+        if (!request.method().equals(read ? "GET" : "POST")) {
+            return methodNotAllowed();
+        }
+        BearerClaims claims = BearerClaims.of(request);
+        GraphResponses responses = new GraphResponses(mapper);
+        if (!claims.present()) {
+            return responses.error(401, "InvalidAuthenticationToken", "Access token is empty.");
+        }
+        if (!"user".equalsIgnoreCase(claims.idtyp()) || claims.oid() == null) {
+            return responses.error(400, "BadRequest", "/me request is only valid with delegated authentication flow.");
+        }
+        return read ? users().get(claims.oid(), request) : users().revokeSignInSessions(claims.oid());
+    }
 
     private Response listGroups(AzureRequest request) {
         Predicate<DirectoryObject> filter;

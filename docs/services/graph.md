@@ -2,9 +2,10 @@
 
 A narrow slice of Microsoft Graph at `/v1.0/...`, added alongside
 [Entra ID phase 2](entra.md) ([#120](https://github.com/floci-io/floci-az/issues/120)): service
-principal discovery (used by the azurerm provider), disabling a service principal, creating and deleting
-groups, managing their membership, creating, reading, updating and deleting users, and revoking their sessions;
-not a general-purpose Graph emulator. Directory data (users, groups, membership) is shared with
+principal discovery (used by the azurerm provider), reading and disabling a service principal, creating and
+deleting groups, managing their membership, creating, reading, updating and deleting users, revoking their
+sessions, the signed-in user's `/me`, and applications with their secrets and certificates; not a general-purpose
+Graph emulator. Directory data (users, groups, membership) is shared with
 [Microsoft Entra ID](entra.md): a token's `oid` claim and a Graph lookup resolve to the same
 directory identity, and the [dev seed](entra.md#default-tenant--dev-credentials) (dev user + dev
 group) is available here too.
@@ -23,6 +24,9 @@ group) is available here too.
 | `PATCH /v1.0/users/{id}` | Update a user (`accountEnabled`, `passwordProfile` and the rest): `204` |
 | `DELETE /v1.0/users/{id}` | Delete a user, by object id or userPrincipalName |
 | `POST /v1.0/users/{id}/revokeSignInSessions` | Revoke the user's refresh tokens: `200`, `{"value": true}` |
+| `GET /v1.0/me` | The signed-in user of a delegated token, as `users/{id}` answers it |
+| `POST /v1.0/me/revokeSignInSessions` | Revoke the signed-in user's refresh tokens |
+| `GET /v1.0/servicePrincipals/{id}` or `servicePrincipals(appId='{id}')` | One service principal with Graph's default properties, `accountEnabled` included |
 | `PATCH /v1.0/servicePrincipals/{id}` or `servicePrincipals(appId='{id}')` | Update a service principal (`accountEnabled` and the rest): `204` |
 | `POST /v1.0/users/{id}/getMemberGroups` | Group object ids a user directly belongs to |
 | `POST /v1.0/groups/{id}/members/$ref` | Add a member to a group |
@@ -33,6 +37,8 @@ group) is available here too.
 | `POST /v1.0/applications` | Create a registration from the `application` object sent (`displayName` required; every writable property is stored and read back); a service principal is created with it |
 | `POST /v1.0/applications/{id}/addPassword` | Add a client secret: answers the `passwordCredential` with its `secretText` once |
 | `POST /v1.0/applications/{id}/removePassword` | Remove a client secret by `keyId` |
+| `POST /v1.0/applications/{id}/addKey` | Add a certificate, with a proof of possession of a current one: answers the `keyCredential` |
+| `POST /v1.0/applications/{id}/removeKey` | Remove a certificate by `keyId`, with a proof of possession: `204` |
 | `GET /v1.0/applications/{id}/owners` | The registration's owners, typed `#microsoft.graph.user` or `#microsoft.graph.servicePrincipal` |
 | `POST /v1.0/applications/{id}/owners/$ref` | Add an owner from `{"@odata.id": ".../directoryObjects/{id}"}`; a user or service principal of the tenant |
 | `DELETE /v1.0/applications/{id}/owners/{id}/$ref` | Remove an owner |
@@ -184,7 +190,27 @@ as the [reference](https://learn.microsoft.com/en-us/graph/api/user-revokesignin
 With [`validate-user-credentials`](entra.md#user-credential-validation), a refresh token from a sign-in before that
 time, renewed or not, is refused with `400 invalid_grant`, `AADSTS50173`; the user signs in again for a new one.
 Access tokens already issued stay valid until they expire, as on Entra. Microsoft's few minutes of delay are not
-modeled: the revocation is immediate. `/me/revokeSignInSessions` is not served.
+modeled: the revocation is immediate.
+
+### `/me`
+
+`GET /v1.0/me` and `POST /v1.0/me/revokeSignInSessions` act on the user whose object id the bearer token carries
+(`oid`), as `users/{id}` and `users/{id}/revokeSignInSessions` do, `$select` included. `/me` needs a signed-in
+user, as the [reference](https://learn.microsoft.com/en-us/graph/api/user-get?view=graph-rest-1.0) notes: an
+application's token answers `400 BadRequest`, `/me request is only valid with delegated authentication flow.`, and a
+request without a token `401 InvalidAuthenticationToken`, `Access token is empty.` The token's signature is not
+checked here; that is `strict-tokens`' part. A token naming a user who is not in the directory answers
+`404 Request_ResourceNotFound`.
+
+### Read a service principal
+
+`GET /v1.0/servicePrincipals/{id}` and `GET /v1.0/servicePrincipals(appId='{appId}')` answer the principal with
+Graph's [default properties](https://learn.microsoft.com/en-us/graph/api/serviceprincipal-get?view=graph-rest-1.0)
+in the order Graph answers them, `@odata.context` `.../$metadata#servicePrincipals/$entity`: `accountEnabled`
+(`true` unless it was disabled), `appDisplayName`, `appOwnerOrganizationId` and `signInAudience` from the
+application of the same `appId` in the tenant, `servicePrincipalNames` holding the `appId`,
+`servicePrincipalType` `Application`, and the properties the principal does not have as `null` or `[]`. Properties
+written with `PATCH` are read back. A principal that is not there answers `404 Request_ResourceNotFound`.
 
 ### Update a service principal
 
@@ -278,10 +304,45 @@ stored and not read back. A client that then sets its own owners, as the Terrafo
 resource does when it binds the caller and its configured owners and drops the caller it did not configure,
 removes it the same way.
 
+### Application certificates
+
+An application's certificates are its `keyCredentials`, written with the application (`POST`, `PATCH`) or added
+and removed one at a time with `addKey` and `removeKey`. A
+[keyCredential](https://learn.microsoft.com/en-us/graph/api/resources/keycredential?view=graph-rest-1.0) needs its
+`type`, `usage` and `key`, the certificate's DER in base64; of an `AsymmetricX509Cert` or `X509CertAndPassword` the
+key must be an X.509 certificate. What it leaves out Graph derives from the certificate:
+
+- `customKeyIdentifier`: the certificate's SHA-1 thumbprint, in upper-case hex;
+- `displayName`: its subject, as `O=Internet Widgits Pty Ltd, S=Some-State, C=AU`, shortened to 90 characters;
+- `startDateTime`: its `notBefore`; `endDateTime`: a year after the start, as
+  [adding a certificate](https://learn.microsoft.com/en-us/graph/applications-how-to-add-certificate) documents;
+- `keyId`: a new GUID.
+
+A read answers `key` as `null`, except to a `$select` naming `keyCredentials` on one application
+(`GET /v1.0/applications/{id}?$select=keyCredentials`); a `$select` on one application answers the properties it
+names. A `PATCH` replaces the collection: a credential sent back as it was read, without its `key`, keeps the stored
+one with the same `keyId`, as a client that appends to the collection sends it; one without a `key` and with no
+stored `keyId` answers `400 Request_BadRequest`.
+
+`POST /v1.0/applications/{id}/addKey` takes a `keyCredential` (an `AsymmetricX509Cert` used to `Verify`, or an
+`X509CertAndPassword` used to `Sign` with its `passwordCredential.secretText`, which is not kept) and a `proof`;
+`POST /v1.0/applications/{id}/removeKey` a `keyId` and a `proof`. The
+[proof of possession](https://learn.microsoft.com/en-us/graph/application-rollkey-prooftoken) is a JWT signed with
+the key of one of the application's `AsymmetricX509Cert` certificates valid now, with `aud`
+`00000002-0000-0000-c000-000000000000`, `iss` the application's object id, and `nbf` and `exp` around now (five
+minutes of clock skew). An application without a valid certificate cannot use either action, as documented; add the
+first one with `PATCH`. `addKey` answers `200` with the new `keyCredential` (`@odata.context`
+`.../$metadata#microsoft.graph.keyCredential`), `removeKey` `204`, and a `keyId` that is not there `404`. A proof
+that is missing, malformed or signed by no current certificate answers `401 Authentication_MissingOrMalformed`, the
+code Graph documents for a malformed proof.
+
+With [`validate-client-credentials`](entra.md#client-credential-validation), the token endpoint checks a
+`client_assertion` against these certificates, so a certificate removed here is refused at the next token request.
+
 ## Out of scope
 
-Full Graph CRUD beyond the slice above (service principals beyond discovery and update, `/me`, reading and
+Full Graph CRUD beyond the slice above (service principals beyond discovery, reading and update, reading and
 updating one group and listing its owners, `deletedItems`, the `beta` endpoint
-the azuread Terraform provider uses, directory roles, conditional access, application `keyCredentials`, API permissions and
-`requiredResourceAccess`, federated identity credentials) remains open
+the azuread Terraform provider uses, directory roles, conditional access, service principal `keyCredentials` and
+their `addKey` and `removeKey`, API permissions and `requiredResourceAccess`, federated identity credentials) remains open
 ([#23](https://github.com/floci-io/floci-az/issues/23)).

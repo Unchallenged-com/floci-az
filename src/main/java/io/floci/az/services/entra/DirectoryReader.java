@@ -9,6 +9,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.security.cert.X509Certificate;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -43,7 +44,8 @@ public class DirectoryReader {
     }
 
     public record DirectoryApplication(String id, String tenantId, String appId, String displayName,
-                                       List<PasswordCredential> passwordCredentials) {
+                                       List<PasswordCredential> passwordCredentials,
+                                       List<KeyCredential> keyCredentials) {
     }
 
     public record DirectoryServicePrincipal(String id, String tenantId, String appId, String displayName,
@@ -74,6 +76,43 @@ public class DirectoryReader {
             }
             return SecretHasher.matchesPlaintext(legacySecretText, candidate);
         }
+    }
+
+    /**
+     * One certificate of an application ({@code keyCredentials}) whose {@code key} holds an X.509 certificate.
+     * {@code type} and {@code usage} are as written: {@code AsymmetricX509Cert} with {@code Verify} is a
+     * credential the application signs with.
+     */
+    public record KeyCredential(String keyId, String type, String usage, X509Certificate certificate,
+                                Instant startDateTime, Instant endDateTime) {
+
+        /** Whether the application can sign with it: a {@code Verify} key of type {@code AsymmetricX509Cert}. */
+        public boolean verifies() {
+            return "AsymmetricX509Cert".equalsIgnoreCase(type) && "Verify".equalsIgnoreCase(usage);
+        }
+
+        /** Whether the credential is valid at {@code now}: on or after its start, before its end. */
+        public boolean validAt(Instant now) {
+            return (startDateTime == null || !now.isBefore(startDateTime)) && (endDateTime == null || now.isBefore(endDateTime));
+        }
+
+        /** Whether {@code thumbprint}, upper-case hex, is this certificate's SHA-1 or SHA-256 thumbprint. */
+        public boolean hasThumbprint(String thumbprint) {
+            return thumbprint.equals(X509Credentials.sha1Thumbprint(certificate))
+                    || thumbprint.equals(X509Credentials.sha256Thumbprint(certificate));
+        }
+    }
+
+    /** The certificates among an application's stored {@code keyCredentials}; an entry whose key is not one is left out. */
+    public static List<KeyCredential> keyCredentials(JsonNode props) {
+        List<KeyCredential> credentials = new ArrayList<>();
+        for (JsonNode credential : props.path(GraphDirectoryStore.KEY_CREDENTIALS)) {
+            X509Credentials.certificate(textOrNull(credential, "key")).ifPresent(certificate -> credentials.add(
+                    new KeyCredential(textOrNull(credential, "keyId"), textOrNull(credential, "type"),
+                            textOrNull(credential, "usage"), certificate, instantOrNull(credential, "startDateTime"),
+                            instantOrNull(credential, "endDateTime"))));
+        }
+        return List.copyOf(credentials);
     }
 
     public Optional<DirectoryUser> user(String tenantId, String id) {
@@ -153,7 +192,7 @@ public class DirectoryReader {
                     instantOrNull(credential, "startDateTime"), instantOrNull(credential, "endDateTime")));
         }
         return new DirectoryApplication(object.id(), object.tenantId(), object.text("appId"),
-                object.text("displayName"), List.copyOf(credentials));
+                object.text("displayName"), List.copyOf(credentials), keyCredentials(object.props()));
     }
 
     /** A stored ISO 8601 date-time, or null when absent or unreadable (a legacy entry without bounds). */

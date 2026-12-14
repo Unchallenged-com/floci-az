@@ -96,6 +96,27 @@ class AadstsCatalogGoldenTest {
                 new Entry(7000218, "invalid_client", 401,
                         "The request body must contain the following parameter: 'client_assertion' or "
                                 + "'client_secret'."));
+        GOLDEN.put(AadstsError.MALFORMED_JWT,
+                new Entry(50027, "invalid_request", 400, "JWT token is invalid or malformed."));
+        GOLDEN.put(AadstsError.CLIENT_ASSERTION_KEY_NOT_FOUND,
+                new Entry(700027, "invalid_client", 401,
+                        "The certificate with identifier used to sign the client assertion is not registered on "
+                                + "application. [Reason - The key was not found., %sPlease visit the Azure Portal, "
+                                + "Graph Explorer or directly use MS Graph to see configured keys for app Id '%s'. "
+                                + "Review the documentation at https://docs.microsoft.com/en-us/graph/deployments to "
+                                + "determine the corresponding service endpoint and "
+                                + "https://docs.microsoft.com/en-us/graph/api/application-get?view=graph-rest-1.0&tabs=http"
+                                + " to build a query request URL, such as "
+                                + "'https://graph.microsoft.com/beta/applications/%s']"));
+        GOLDEN.put(AadstsError.INVALID_CLIENT_ASSERTION,
+                new Entry(700027, "invalid_client", 401, "Client assertion failed signature validation."));
+        GOLDEN.put(AadstsError.CLIENT_ASSERTION_OUTSIDE_TIME_RANGE,
+                new Entry(700024, "invalid_client", 401,
+                        "Client assertion is not within its valid time range. Current time: %s, assertion valid "
+                                + "from %s, expiry time of assertion %s. Review the documentation at "
+                                + "https://learn.microsoft.com/entra/identity-platform/certificate-credentials ."));
+        GOLDEN.put(AadstsError.CLIENT_ASSERTION_SUBJECT_MISMATCH,
+                new Entry(50048, "invalid_client", 401, "Subject mismatches Issuer claim in the client assertion."));
         GOLDEN.put(AadstsError.SERIALISATION_FAILED,
                 new Entry(50000, "server_error", 500, "serialisation failed"));
     }

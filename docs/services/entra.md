@@ -231,10 +231,20 @@ both get a token, and the first unregistered `client_id` is logged once at `WARN
 | a secret that matches but is past its `endDateTime` | `401` `invalid_client`, `AADSTS7000222` |
 | `client_credentials` with neither a secret nor a `client_assertion` | `401` `invalid_client`, `AADSTS7000218` |
 | no `client_id` at all | `400` `invalid_request`, `AADSTS900144` |
+| a `client_assertion` that is not a JWT, or has no `exp` | `400` `invalid_request`, `AADSTS50027` |
+| an assertion whose `x5t` or `x5t#S256` header names none of the app's [certificates](graph.md#application-certificates), or that names none | `401` `invalid_client`, `AADSTS700027`, the key not found |
+| an assertion signed by another key, or with a certificate outside its `startDateTime` and `endDateTime`, or whose `iss` is not the `client_id`, or whose `aud` is not this token endpoint | `401` `invalid_client`, `AADSTS700027` |
+| an assertion outside its `nbf` and `exp` (five minutes of clock skew) | `401` `invalid_client`, `AADSTS700024` |
+| an assertion whose `sub` is not its `iss` | `401` `invalid_client`, `AADSTS50048` |
 
 The secret may be sent in the form (`client_secret_post`) or in an HTTP Basic header
 (`client_secret_basic`). The `password` and `authorization_code` grants need no secret, only a
-registered `client_id`. A `client_assertion` is accepted without verification. User passwords
+registered `client_id`. A `client_assertion` (`private_key_jwt`) is the JWT of
+[Entra's certificate credentials](https://learn.microsoft.com/en-us/entra/identity-platform/certificate-credentials),
+signed RS256 or PS256 (ES256, ES384 or ES512 with an EC certificate) with the key of one of the application's
+`AsymmetricX509Cert` certificates, which the header names by its thumbprint. Its `aud` is this token endpoint, v2.0
+or v1.0, under the tenant segment sent or the tenant it resolves to, or that tenant's v2.0 issuer. Without
+`validate-client-credentials` an assertion is accepted without verification, as a secret is. User passwords
 are checked separately only when `validate-user-credentials` is enabled. The seeded dev app
 (`11111111-...` with `floci-az-dev-secret`) is registered, so it keeps working. Secrets are stored as salted
 PBKDF2-HMAC-SHA256 hashes, never in plaintext.

@@ -42,7 +42,10 @@ import java.util.regex.Pattern;
  * the rest, so clients that write {@code api}, {@code web}, {@code identifierUris} and the like read
  * them back as sent. A created registration gets a service principal too, so the emulator's token
  * endpoint and service-principal discovery know it. A secret is returned once, by {@code addPassword};
- * the store keeps only its hash.
+ * the store keeps only its hash. Certificates ({@code keyCredentials}) are written with the application or
+ * added and removed by {@code addKey} and {@code removeKey}, each with a proof of possession of a certificate
+ * the application already holds ({@link GraphKeyCredentials}); a {@code GET} of one application answers a
+ * {@code $select} with the properties it names, and only then a certificate's {@code key}.
  */
 final class GraphApplications {
 
@@ -59,6 +62,7 @@ final class GraphApplications {
     private final GraphDirectoryStore store;
     private final ObjectMapper mapper;
     private final GraphResponses responses;
+    private final GraphKeyCredentials keys;
     private final SecureRandom random;
     private final String baseContext;
     private final String tenantId;
@@ -69,6 +73,7 @@ final class GraphApplications {
         this.store = store;
         this.mapper = mapper;
         this.responses = responses;
+        this.keys = new GraphKeyCredentials(mapper);
         this.random = random;
         this.baseContext = baseContext;
         this.tenantId = tenantId;
@@ -83,7 +88,7 @@ final class GraphApplications {
             Optional<DirectoryObject> app = byAppId(byAppId.group(1));
             if (segments.length == 1) {
                 return app.map(a -> method.equals("GET")
-                        ? responses.json(200, application(a, true)) : responses.methodNotAllowed())
+                        ? get(a, request.queryParams().get("$select")) : responses.methodNotAllowed())
                     .orElseGet(() -> responses.notFound(byAppId.group(1)));
             }
             if (app.isEmpty()) {
@@ -113,7 +118,7 @@ final class GraphApplications {
         }
         if (segments.length == 2) {
             return switch (method) {
-                case "GET" -> responses.json(200, application(app.get(), true));
+                case "GET" -> get(app.get(), request.queryParams().get("$select"));
                 case "PATCH" -> patch(request, app.get());
                 case "DELETE" -> delete(app.get());
                 default -> responses.methodNotAllowed();
@@ -238,6 +243,8 @@ final class GraphApplications {
         return switch (action.toLowerCase(Locale.ROOT)) {
             case "addpassword" -> addPassword(request, app);
             case "removepassword" -> removePassword(request, app);
+            case "addkey" -> addKey(request, app);
+            case "removekey" -> removeKey(request, app);
             default -> responses.badRequest("Unsupported action '" + action + "' on applications.");
         };
     }
@@ -299,6 +306,10 @@ final class GraphApplications {
         if (readOnly.isPresent()) {
             return responses.badRequest("Property '" + readOnly.get() + "' is read-only and cannot be set.");
         }
+        Optional<String> invalidKeys = storeKeyCredentials(body, null);
+        if (invalidKeys.isPresent()) {
+            return responses.badRequest(invalidKeys.get());
+        }
         Object bound = body.get(OWNERS_BIND);
         if (bound != null && !(bound instanceof List<?> references && references.stream().allMatch(String.class::isInstance))) {
             return responses.badRequest(OWNERS_BIND + " must be an array of object references.");
@@ -346,6 +357,10 @@ final class GraphApplications {
         Optional<String> readOnly = readOnlyProperty(body);
         if (readOnly.isPresent()) {
             return responses.badRequest("Property '" + readOnly.get() + "' is read-only and cannot be set.");
+        }
+        Optional<String> invalidKeys = storeKeyCredentials(body, app.props().get(GraphDirectoryStore.KEY_CREDENTIALS));
+        if (invalidKeys.isPresent()) {
+            return responses.badRequest(invalidKeys.get());
         }
         // Graph semantics: the properties named are replaced, the rest of the object is kept.
         Optional<DirectoryObject> updated = update(app.id(), current -> writeProperties(current, body));
@@ -419,6 +434,107 @@ final class GraphApplications {
         return responses.noContent();
     }
 
+    /**
+     * Replaces a written {@code keyCredentials} in {@code body} with its stored form, against the collection the
+     * application holds; the refusal's message when a credential is not valid.
+     */
+    private Optional<String> storeKeyCredentials(Map<String, Object> body, JsonNode stored) {
+        if (body.get(GraphDirectoryStore.KEY_CREDENTIALS) == null) {
+            return Optional.empty();
+        }
+        try {
+            body.put(GraphDirectoryStore.KEY_CREDENTIALS, keys.replace(body.get(GraphDirectoryStore.KEY_CREDENTIALS), stored));
+            return Optional.empty();
+        } catch (IllegalArgumentException e) {
+            return Optional.of(e.getMessage());
+        }
+    }
+
+    /**
+     * {@code addKey}: a certificate ({@code AsymmetricX509Cert} used to {@code Verify}) or a signing key
+     * ({@code X509CertAndPassword} used to {@code Sign}, with the password of its key, which is not kept), added
+     * when the {@code proof} proves possession of a certificate the application holds.
+     */
+    private Response addKey(AzureRequest request, DirectoryObject app) {
+        Map<String, Object> body = responses.readObject(request);
+        if (body == null) {
+            return responses.badRequest("The request body is not valid JSON.");
+        }
+        if (!(body.get("keyCredential") instanceof Map<?, ?> given)) {
+            return responses.badRequest(
+                "A value is required for property 'keyCredential' of resource 'Application'.");
+        }
+        ObjectNode credential;
+        try {
+            credential = keys.stored(given);
+        } catch (IllegalArgumentException e) {
+            return responses.badRequest(e.getMessage());
+        }
+        String type = credential.get("type").asString();
+        String usage = credential.get("usage").asString();
+        boolean certificate = type.equalsIgnoreCase("AsymmetricX509Cert") && usage.equalsIgnoreCase("Verify");
+        boolean signing = type.equalsIgnoreCase("X509CertAndPassword") && usage.equalsIgnoreCase("Sign");
+        if (!certificate && !signing) {
+            return responses.badRequest(GraphKeyCredentials.invalidValue("type", "KeyCredential"));
+        }
+        if (signing && !(body.get("passwordCredential") instanceof Map<?, ?> password
+                && password.get("secretText") instanceof String secret && !secret.isEmpty())) {
+            return responses.badRequest(
+                "A value is required for property 'passwordCredential' of resource 'Application'.");
+        }
+        if (!keys.proves(body.get("proof"), app.id(), app.props())) {
+            return proofRefused();
+        }
+        Optional<DirectoryObject> updated = update(app.id(), current -> keyCredentials(current).add(credential));
+        if (updated.isEmpty()) {
+            return responses.notFound(app.id());
+        }
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("@odata.context", baseContext + "$metadata#microsoft.graph.keyCredential");
+        response.putAll(keys.shape(credential, false));
+        return responses.json(200, response);
+    }
+
+    /** {@code removeKey}: the credential with the {@code keyId}, removed when the {@code proof} proves possession. */
+    private Response removeKey(AzureRequest request, DirectoryObject app) {
+        Map<String, Object> body = responses.readObject(request);
+        if (body == null) {
+            return responses.badRequest("The request body is not valid JSON.");
+        }
+        if (!(body.get("keyId") instanceof String keyId)) {
+            return responses.badRequest("A keyId is required.");
+        }
+        if (!keys.proves(body.get("proof"), app.id(), app.props())) {
+            return proofRefused();
+        }
+        boolean[] removed = {false};
+        Optional<DirectoryObject> updated = update(app.id(), current -> {
+            ArrayNode credentials = keyCredentials(current);
+            for (int i = credentials.size() - 1; i >= 0; i--) {
+                if (keyId.equalsIgnoreCase(textOrNull(credentials.get(i), "keyId"))) {
+                    credentials.remove(i);
+                    removed[0] = true;
+                }
+            }
+        });
+        if (updated.isEmpty()) {
+            return responses.notFound(app.id());
+        }
+        if (!removed[0]) {
+            return responses.error(404, "Request_ResourceNotFound", "No key credential found with key id '" + keyId + "'.");
+        }
+        return responses.noContent();
+    }
+
+    /**
+     * A proof of possession that is missing, malformed or proves no certificate of the application. Graph documents
+     * {@code Authentication_MissingOrMalformed} for a malformed proof; its status and message are those of the
+     * directory's error reference for that code.
+     */
+    private Response proofRefused() {
+        return responses.error(401, "Authentication_MissingOrMalformed", "Access Token missing or malformed.");
+    }
+
     private Response delete(DirectoryObject app) {
         synchronized (store) {
             store.delete(tenantId, DirectoryEntitySet.APPLICATIONS, app.id()); // drops its owner links too
@@ -469,6 +585,14 @@ final class GraphApplications {
         }
     }
 
+    private static ArrayNode keyCredentials(ObjectNode props) {
+        JsonNode existing = props.get(GraphDirectoryStore.KEY_CREDENTIALS);
+        if (existing instanceof ArrayNode array) {
+            return array;
+        }
+        return props.putArray(GraphDirectoryStore.KEY_CREDENTIALS);
+    }
+
     private static ArrayNode credentials(ObjectNode props) {
         JsonNode existing = props.get(GraphDirectoryStore.PASSWORD_CREDENTIALS);
         if (existing instanceof ArrayNode array) {
@@ -484,6 +608,33 @@ final class GraphApplications {
      * property the registration was written with; {@code secretText} is never returned here.
      */
     Map<String, Object> application(DirectoryObject app, boolean withContext) {
+        return application(app, withContext, false);
+    }
+
+    /**
+     * One application: every property when {@code select} is absent, otherwise those it names, with the
+     * certificates' {@code key}s.
+     */
+    private Response get(DirectoryObject app, String select) {
+        if (select == null || select.isBlank()) {
+            return responses.json(200, application(app, true));
+        }
+        List<String> properties = new ArrayList<>();
+        for (String property : select.split(",")) {
+            if (!property.isBlank()) {
+                properties.add(property.trim());
+            }
+        }
+        Map<String, Object> full = application(app, false, true);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("@odata.context", baseContext + "$metadata#applications(" + String.join(",", properties) + ")/$entity");
+        for (String property : properties) {
+            body.put(property, full.get(property));
+        }
+        return responses.json(200, body);
+    }
+
+    private Map<String, Object> application(DirectoryObject app, boolean withContext, boolean withKeys) {
         Map<String, Object> body = new LinkedHashMap<>();
         if (withContext) {
             body.put("@odata.context", baseContext + "$metadata#applications/$entity");
@@ -519,6 +670,7 @@ final class GraphApplications {
                 body.put(field.getKey(), mapper.convertValue(field.getValue(), Object.class));
             }
         });
+        body.put("keyCredentials", keys.shapes(app.props().path(GraphDirectoryStore.KEY_CREDENTIALS), withKeys));
         List<Map<String, Object>> credentials = new ArrayList<>();
         for (JsonNode credential : app.props().path(GraphDirectoryStore.PASSWORD_CREDENTIALS)) {
             credentials.add(passwordCredential(credential));
