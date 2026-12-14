@@ -119,14 +119,10 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
         // sends subsequent requests with the Authorization header and their original bodies. The
         // authorization URL names the routed vault's (or managed HSM's) own tenant, the authority
         // the SDK then requests its token from, rather than Azure's pan-tenant "common" alias.
-        String auth = req.headers().getHeaderString("Authorization");
         String tenant = armService.dataPlaneTenant(account, hsm);
         String challengeResource = hsm ? "https://managedhsm.azure.net" : "https://vault.azure.net";
         String challenge = "Bearer authorization=\"https://login.microsoftonline.com/" + tenant + "\", "
                 + "resource=\"" + challengeResource + "\"";
-        if (auth == null || auth.isEmpty()) {
-            return Response.status(401).header("WWW-Authenticate", challenge).build();
-        }
         Optional<Response> refused = tokenGate.refusal(req, hsm, tenant, challenge);
         if (refused.isPresent()) {
             return refused.get();

@@ -46,16 +46,21 @@ public class KeyVaultTokenGate {
     }
 
     /**
-     * The refusal for a request that carries an {@code Authorization} header, or empty when it may go on.
+     * The refusal for a request, or empty when it may go on. A request without an {@code Authorization} header is
+     * always refused with the challenge, which is how the SDKs learn the authority to request their token from; a
+     * header is checked only under {@code strict-tokens}.
      *
      * @param tenant    the vault's tenant, which its challenge names and the token must belong to
      * @param challenge the {@code WWW-Authenticate} value of the vault's challenge
      */
     public Optional<Response> refusal(AzureRequest request, boolean hsm, String tenant, String challenge) {
+        String authorization = request.headers().getHeaderString("Authorization");
+        if (authorization == null || authorization.isEmpty()) {
+            return Optional.of(unauthorized(MISSING_TOKEN, challenge));
+        }
         if (!config.strictTokens()) {
             return Optional.empty();
         }
-        String authorization = request.headers().getHeaderString("Authorization");
         if (!authorization.regionMatches(true, 0, BEARER, 0, BEARER.length())) {
             return refuse(request, MISSING_TOKEN, challenge);
         }
@@ -92,10 +97,14 @@ public class KeyVaultTokenGate {
         // The body reads as Azure's; the log is where the emulator says which switch refused it.
         LOG.infov("Refused {0} {1}: {2} (floci-az.parity-overrides.strict-tokens is on)", request.method(),
                 request.resourcePath(), message);
-        return Optional.of(Response.status(401)
+        return Optional.of(unauthorized(message, challenge));
+    }
+
+    private static Response unauthorized(String message, String challenge) {
+        return Response.status(401)
                 .header("WWW-Authenticate", challenge)
                 .type(MediaType.APPLICATION_JSON)
                 .entity(Map.of("error", Map.of("code", "Unauthorized", "message", message)))
-                .build());
+                .build();
     }
 }
