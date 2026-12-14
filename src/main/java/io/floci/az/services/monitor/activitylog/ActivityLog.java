@@ -3,28 +3,40 @@ package io.floci.az.services.monitor.activitylog;
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.Resettable;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Predicate;
 
 /**
  * The subscription Activity Log: every management-plane write, delete and action the ARM request gate
- * saw, as {@code Administrative} entries, plus the {@code Policy} entries other services record. Kept in
- * memory, newest last, bounded by {@code floci-az.services.monitor.activity-log.capacity}.
+ * saw, as {@code Administrative} entries, plus the {@code Policy} entries other services record. Kept for
+ * {@code floci-az.services.monitor.activity-log.retention-days} (90, as Azure keeps it) in the Monitor service's
+ * store, so it survives a restart when that store is on disk; {@code activity-log.capacity}, when set, also bounds
+ * the number of entries. Newest last.
  */
 @ApplicationScoped
 public class ActivityLog implements Resettable {
@@ -36,23 +48,42 @@ public class ActivityLog implements Resettable {
     public record Entry(long sequence, ActivityLogEvent event) {
     }
 
+    static final String STORE_FILE = "activity-log.json";
+    static final TypeReference<Map<String, Entry>> STORE_TYPE = new TypeReference<>() {};
+
+    /** The entries in sequence order, read from {@link #store} at startup and written through to it. */
     private final Deque<Entry> events = new ArrayDeque<>();
-    private final int capacity;
+    private final StorageBackend<String, Entry> store;
+    private final Optional<Integer> capacity;
+    private final Duration retention;
+    private final Clock clock;
     private final Event<ActivityLogEvent> recorded;
     private long nextSequence = 1;
 
     @Inject
-    public ActivityLog(EmulatorConfig config, Event<ActivityLogEvent> recorded) {
-        this(config.services().monitor().activityLog().capacity(), recorded);
+    public ActivityLog(EmulatorConfig config, StorageFactory factory, Event<ActivityLogEvent> recorded) {
+        this(factory.create("monitor", STORE_FILE, STORE_TYPE), config.services().monitor().activityLog().capacity(),
+            Duration.ofDays(config.services().monitor().activityLog().retentionDays()), Clock.systemUTC(), recorded);
     }
 
-    ActivityLog(int capacity) {
-        this(capacity, null);
+    ActivityLog(StorageBackend<String, Entry> store, Optional<Integer> capacity, Duration retention, Clock clock) {
+        this(store, capacity, retention, clock, null);
     }
 
-    private ActivityLog(int capacity, Event<ActivityLogEvent> recorded) {
+    private ActivityLog(StorageBackend<String, Entry> store, Optional<Integer> capacity, Duration retention, Clock clock,
+                        Event<ActivityLogEvent> recorded) {
+        this.store = store;
         this.capacity = capacity;
+        this.retention = retention;
+        this.clock = clock;
         this.recorded = recorded;
+        List<Entry> stored = store.scan(key -> true);
+        stored.sort(Comparator.comparingLong(Entry::sequence));
+        for (Entry entry : stored) {
+            events.addLast(entry);
+            nextSequence = Math.max(nextSequence, entry.sequence() + 1);
+        }
+        expire();
     }
 
     /**
@@ -62,13 +93,13 @@ public class ActivityLog implements Resettable {
      */
     public void record(ActivityLogEvent event) {
         synchronized (this) {
-            if (capacity <= 0) {
+            if (capacity.isPresent() && capacity.get() <= 0) {
                 return; // a log that keeps nothing
             }
-            if (events.size() >= capacity) {
-                events.removeFirst();
-            }
-            events.addLast(new Entry(nextSequence++, event));
+            Entry entry = new Entry(nextSequence++, event);
+            events.addLast(entry);
+            store.put(key(entry.sequence()), entry);
+            expire();
         }
         if (recorded != null) {
             try {
@@ -85,6 +116,7 @@ public class ActivityLog implements Resettable {
      * entries recorded before that sequence number, so that a page cursor stays stable while new entries arrive.
      */
     public synchronized List<Entry> query(Predicate<ActivityLogEvent> filter, long before) {
+        expire();
         List<Entry> out = new ArrayList<>();
         for (Entry entry : events) {
             ActivityLogEvent event = entry.event();
@@ -97,6 +129,7 @@ public class ActivityLog implements Resettable {
     }
 
     public synchronized List<ActivityLogEvent> events() {
+        expire();
         List<ActivityLogEvent> out = new ArrayList<>(events.size());
         for (Entry entry : events) {
             out.add(entry.event());
@@ -107,6 +140,28 @@ public class ActivityLog implements Resettable {
     @Override
     public synchronized void clear() {
         events.clear();
+        store.clear();
+    }
+
+    /**
+     * Drops the entries older than the retention period, and the oldest beyond the capacity when one is set, from
+     * memory and from the store.
+     */
+    private void expire() {
+        Instant cutoff = clock.instant().minus(retention);
+        Set<String> dropped = new HashSet<>();
+        while (!events.isEmpty() && (events.peekFirst().event().eventTimestamp().isBefore(cutoff)
+                || capacity.isPresent() && events.size() > capacity.get())) {
+            dropped.add(key(events.removeFirst().sequence()));
+        }
+        if (!dropped.isEmpty()) {
+            store.deleteAllAtomically(dropped);
+        }
+    }
+
+    /** The store key of a sequence number, zero-padded so that keys sort as the sequence does. */
+    private static String key(long sequence) {
+        return String.format(Locale.ROOT, "%019d", sequence);
     }
 
     /**

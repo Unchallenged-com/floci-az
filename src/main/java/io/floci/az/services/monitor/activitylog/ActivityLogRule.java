@@ -2,6 +2,7 @@ package io.floci.az.services.monitor.activitylog;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.arm.ArmCall;
 import io.floci.az.core.arm.ArmRequestRule;
 import io.floci.az.core.arm.ArmResourceId;
@@ -11,6 +12,8 @@ import io.floci.az.core.directory.AzureDirectory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.Collections;
@@ -24,7 +27,10 @@ import java.util.UUID;
  * action on a provider resource or a resource group gets a {@code BeginRequest} entry on entry and an
  * {@code EndRequest} entry on exit carrying the outcome, the way Resource Manager logs them. Reads are
  * not logged, as in Azure. Entries name the caller from the request's bearer token. A write a later gate rule
- * refuses is logged as {@code Failed} at {@code Error} level with that rule's error.
+ * refuses is logged as {@code Failed} at {@code Error} level with that rule's error. A PUT or PATCH logs the body it
+ * was sent as {@code properties.requestbody} on its {@code BeginRequest} entry and, when it succeeds, the body it
+ * answered as {@code properties.responseBody} on its {@code EndRequest} entry, both as compact JSON text, as Resource
+ * Manager records a write's bodies.
  */
 @ApplicationScoped
 public class ActivityLogRule implements ArmRequestRule {
@@ -37,6 +43,8 @@ public class ActivityLogRule implements ArmRequestRule {
      * rule is not logged, since there is no subscription whose log would hold it.
      */
     public static final int ORDER = 2;
+
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final ActivityLog log;
     private final AzureDirectory directory;
@@ -64,6 +72,12 @@ public class ActivityLogRule implements ArmRequestRule {
         return ORDER;
     }
 
+    /** The gate buffers write bodies for this rule, which logs them. */
+    @Override
+    public boolean readsBody() {
+        return enabled;
+    }
+
     @Override
     public ArmVerdict enter(ArmCall call) {
         if (!enabled || !isLogged(call)) {
@@ -74,7 +88,12 @@ public class ActivityLogRule implements ArmRequestRule {
         if (call.request() != null) {
             byRequest.put(call.request(), facts);
         }
-        log.record(entry(facts, "BeginRequest", "Started", "", "Informational", Map.of()));
+        Map<String, String> properties = new LinkedHashMap<>();
+        Map<String, Object> sent = call.body() == null ? null : call.body().json();
+        if (sent != null) {
+            properties.put("requestbody", ActivityLog.json(sent));
+        }
+        log.record(entry(facts, "BeginRequest", "Started", "", "Informational", properties));
         return ArmVerdict.proceed();
     }
 
@@ -96,6 +115,11 @@ public class ActivityLogRule implements ArmRequestRule {
         if (!succeeded && response != null && response.getEntity() instanceof Map<?, ?> body
                 && body.get("error") instanceof Map<?, ?> error) {
             properties.put("statusMessage", ActivityLog.json(Map.of("error", error)));
+        }
+        // A write's answer only: an action's can hold secrets (listKeys), and Azure's recorded delete entries carry none.
+        String responseBody = succeeded && isWrite(call) ? responseBody(response) : null;
+        if (responseBody != null) {
+            properties.put("responseBody", responseBody);
         }
         log.record(entry(facts, "EndRequest", succeeded ? "Succeeded" : "Failed", subStatus,
             succeeded ? "Informational" : "Error", properties));
@@ -122,6 +146,31 @@ public class ActivityLogRule implements ArmRequestRule {
             return !id.types().isEmpty() && (!id.isCollection() || "POST".equals(call.method()));
         }
         return id.subscriptionId() != null && id.resourceGroup() != null && id.types().size() <= 1;
+    }
+
+    private static boolean isWrite(ArmCall call) {
+        return "PUT".equals(call.method()) || "PATCH".equals(call.method());
+    }
+
+    /** The JSON object a response answered, as compact JSON text, or null when it answered none. */
+    private static String responseBody(Response response) {
+        Object entity = response == null ? null : response.getEntity();
+        if (entity == null) {
+            return null;
+        }
+        Object tree;
+        try {
+            if (entity instanceof String text) {
+                tree = MAPPER.readValue(text, Object.class);
+            } else if (entity instanceof byte[] bytes) {
+                tree = MAPPER.readValue(bytes, Object.class);
+            } else {
+                tree = MAPPER.convertValue(entity, Object.class);
+            }
+        } catch (JacksonException | IllegalArgumentException e) {
+            return null; // not JSON: nothing to record
+        }
+        return tree instanceof Map<?, ?> ? ActivityLog.json(tree) : null;
     }
 
     /** The operation ARM names: {@code {type}/write}, {@code {type}/delete} or {@code {type}/{action}/action}. */

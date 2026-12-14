@@ -213,6 +213,16 @@ the resource's id, type, provider, group and subscription. Operation names follo
 `Microsoft.Storage/storageAccounts/write`, `.../delete`, `.../listKeys/action`,
 `Microsoft.Resources/subscriptions/resourceGroups/write`.
 
+A PUT or PATCH also carries its bodies, as JSON text, the way Resource Manager records them: the body it was sent,
+compacted, as `properties.requestbody` (lowercase, as Azure spells it) on its `BeginRequest` entry, and, when it
+succeeds, the body it answered as `properties.responseBody` on its `EndRequest` entry. A DELETE, an action (whose
+answer can hold keys, as `listKeys` does) and a failed write carry neither answer; a failed write keeps its
+`statusMessage`.
+
+The log is kept for 90 days (`activity-log.retention-days`), as Azure keeps it, in the Monitor service's store: it
+survives a restart when the storage mode writes to disk (`persistent`, `hybrid`, `wal`), and with its sequence
+numbers, so a `nextLink` taken before the restart still pages the same entries.
+
 ```bash
 curl -s "http://localhost:4577/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Insights/eventtypes/management/values?api-version=2015-04-01&\$filter=eventTimestamp%20ge%20'2026-01-01T00:00:00Z'%20and%20resourceGroupName%20eq%20'rg1'" | jq .
 ```
@@ -321,11 +331,11 @@ neither the operation nor the other destinations.
   `time`, `resourceId` and `operationName` uppercased, `category`, `resultType` (`Start`, `Success`, `Failure`),
   `resultSignature` (`Started.`, `Succeeded.Created`), `durationMs` as a string (`0` on a start, the time since the
   start on an end), `callerIpAddress`, `correlationId`, `identity` (`authorization` with `scope` and `action`,
-  `claims`), `level` (`Information` for an `Informational` entry), `properties` (the entry's own, plus
-  `eventCategory`, `entity`, `message` and `hierarchy`,
+  `claims`), `level` (`Information` for an `Informational` entry), `properties` (the entry's own, its
+  `requestbody` and `responseBody` included, plus `eventCategory`, `entity`, `message` and `hierarchy`,
   empty for a Policy entry) and `tenantId`.
-- **Not reproduced**: the undocumented `RoleLocation`, `Stamp` and `ReleaseVersion` fields, `properties.requestbody`
-  and `responseBody`, `identity.authorization.evidence` (role assignments are not evaluated), and the `audit`
+- **Not reproduced**: the undocumented `RoleLocation`, `Stamp` and `ReleaseVersion` fields,
+  `identity.authorization.evidence` (role assignments are not evaluated), and the `audit`
   category group of a subscription setting. A failed entry's `resultSignature` is `Failed.{subStatus}`, as the
   table's columns imply; no exported failure record was found to confirm it. The storage account and Event Hubs
   destinations are not served yet.
@@ -356,7 +366,8 @@ floci-az:
       enabled: true
       activity-log:
         enabled: true
-        capacity: 10000
+        retention-days: 90
+        # capacity: 10000
         page-size: 1000
 ```
 
@@ -364,7 +375,8 @@ floci-az:
 |---|---|---|
 | `FLOCI_AZ_SERVICES_MONITOR_ENABLED` | `true` | Enable/disable the service. Disabled, its ARM types, diagnostic settings on any resource included, answer `404 ResourceNotFound` in ARM's error envelope |
 | `FLOCI_AZ_SERVICES_MONITOR_ACTIVITY_LOG_ENABLED` | `true` | Records `Administrative` Activity Log entries for every ARM write, delete and action and serves the list operation |
-| `FLOCI_AZ_SERVICES_MONITOR_ACTIVITY_LOG_CAPACITY` | `10000` | Activity Log entries kept in memory; the oldest are dropped beyond it |
+| `FLOCI_AZ_SERVICES_MONITOR_ACTIVITY_LOG_RETENTION_DAYS` | `90` | Days an Activity Log entry is kept, as Azure keeps it |
+| `FLOCI_AZ_SERVICES_MONITOR_ACTIVITY_LOG_CAPACITY` | unset | At most this many Activity Log entries, the oldest dropped beyond it; `0` keeps none. Unset, the retention alone bounds the log |
 | `FLOCI_AZ_SERVICES_MONITOR_ACTIVITY_LOG_PAGE_SIZE` | `1000` | Entries per page of the Activity Log list operation |
 
 Stored log records use the global `StorageBackend` (`FLOCI_AZ_STORAGE_MODE`), so logs can survive
@@ -383,8 +395,7 @@ restarts in `persistent`/`hybrid`/`wal` modes.
 - **KQL is a subset.** `summarize`, `extend`, `join`, `order by`, `parse`, scalar functions, and
   aggregations are not implemented: only `where` / `project` / `take` / `limit` plus `timespan`
   filtering.
-- **The Activity Log is in memory** (`activity-log.capacity` entries, default 10000, `0` keeps none) and covers the
-  management plane only: no `ServiceHealth`, `Alert`, `Autoscale`, `Security` or `Recommendation`
+- **The Activity Log covers the management plane only**: no `ServiceHealth`, `Alert`, `Autoscale`, `Security` or `Recommendation`
   categories, and `authorization.role` is not reported. The tenant and management-group lists accept the whole
   subscription `$filter` grammar, where Azure documents a narrower one for the tenant list.
 - **Metrics are out of scope.** Only the logs surface (ingestion + Log Analytics query) is emulated;

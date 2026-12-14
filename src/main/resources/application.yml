@@ -331,7 +331,8 @@ floci-az:
       enabled: true
       activity-log:
         enabled: true      # FLOCI_AZ_SERVICES_MONITOR_ACTIVITY_LOG_ENABLED: Administrative entries for every ARM write, delete and action
-        capacity: 10000    # entries kept in memory
+        retention-days: 90 # FLOCI_AZ_SERVICES_MONITOR_ACTIVITY_LOG_RETENTION_DAYS: entries older than this are dropped, as Azure keeps 90 days
+        # capacity:        # FLOCI_AZ_SERVICES_MONITOR_ACTIVITY_LOG_CAPACITY: at most this many entries, the oldest dropped; unset by default
         page-size: 1000    # entries per page of the list operation
     aks:
       enabled: true

@@ -123,6 +123,22 @@ class ActivityLogExportTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void theRowsCarryTheWritesRequestAndResponseBodies() {
+        setting("[{\"category\": \"Administrative\", \"enabled\": true}]");
+        storageAccount("corr-export-bodies");
+
+        List<Map<String, Object>> rows = rows("CorrelationId == 'corr-export-bodies'");
+        Map<String, Object> start = rows.stream().filter(r -> "Start".equals(r.get("ActivityStatusValue"))).findFirst().orElseThrow();
+        Map<String, Object> success = rows.stream().filter(r -> "Success".equals(r.get("ActivityStatusValue"))).findFirst().orElseThrow();
+        assertEquals("{\"location\":\"eastus\",\"kind\":\"StorageV2\",\"sku\":{\"name\":\"Standard_LRS\"}}",
+                ((Map<String, Object>) start.get("Properties_d")).get("requestbody"));
+        String responseBody = (String) ((Map<String, Object>) success.get("Properties_d")).get("responseBody");
+        assertEquals(SA, JsonPath.from(responseBody).getString("id"));
+        assertTrue(((String) start.get("Properties")).contains("\"requestbody\""));
+    }
+
+    @Test
     void onlyTheCategoriesTheSettingEnablesAreExported() {
         setting("[{\"category\": \"Policy\", \"enabled\": true}, {\"category\": \"Administrative\", \"enabled\": false}]");
         storageAccount("corr-not-exported");
