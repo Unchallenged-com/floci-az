@@ -3,19 +3,14 @@ package io.floci.az.services.monitor;
 import io.floci.az.core.JacksonConfig;
 import io.floci.az.core.Resettable;
 import io.floci.az.core.arm.ArmResourceId;
-import io.floci.az.core.directory.AzureDirectory;
-import io.floci.az.services.managementgroups.ManagementGroupStore;
 import io.floci.az.services.monitor.MonitorModels.MonitorResource;
 import io.floci.az.services.monitor.activitylog.ActivityLogEvent;
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -41,8 +36,6 @@ public class ActivityLogExport implements Resettable {
         "Claims_d", "dynamic",
         "Properties_d", "dynamic");
 
-    private final ManagementGroupStore managementGroups;
-    private final AzureDirectory directory;
     /** The start of each begun operation, oldest first; past the cap the oldest start is dropped, not the others. */
     private final Map<String, Instant> begun = new LinkedHashMap<>() {
         @Override
@@ -50,12 +43,6 @@ public class ActivityLogExport implements Resettable {
             return size() > MAX_OPEN_OPERATIONS;
         }
     };
-
-    @Inject
-    public ActivityLogExport(ManagementGroupStore managementGroups, AzureDirectory directory) {
-        this.managementGroups = managementGroups;
-        this.directory = directory;
-    }
 
     /**
      * Whether {@code setting} exports {@code event}: an enabled log entry names the event's category, or the
@@ -82,7 +69,8 @@ public class ActivityLogExport implements Resettable {
 
     /** Builds the export of {@code event}, whose {@code durationMs} {@link #durationMs} gave. */
     Exported export(ActivityLogEvent event, long durationMs) {
-        String hierarchy = "Policy".equals(event.category()) ? "" : hierarchy(event);
+        String recorded = event.properties() == null ? null : event.properties().get("hierarchy");
+        String hierarchy = "Policy".equals(event.category()) || recorded == null ? "" : recorded;
         return new Exported(event, record(event, durationMs, hierarchy), hierarchy);
     }
 
@@ -98,7 +86,8 @@ public class ActivityLogExport implements Resettable {
      * The exported record: the fields of the resource-log schema in the order Azure writes them, {@code resourceId} and
      * {@code operationName} uppercased, the result as {@code Start} / {@code Success} / {@code Failure} with the
      * sub-status after the status word, the caller's authorization and claims as {@code identity}, and the entry's
-     * properties with the export's own {@code eventCategory}, {@code entity}, {@code message} and {@code hierarchy}.
+     * properties, which an Administrative entry ends with {@code eventCategory}, {@code entity}, {@code message} and
+     * {@code hierarchy}; the export adds those an entry lacks (a Policy entry's).
      */
     static Map<String, Object> record(ActivityLogEvent event, long durationMs, String hierarchy) {
         Map<String, Object> record = new LinkedHashMap<>();
@@ -125,10 +114,10 @@ public class ActivityLogExport implements Resettable {
         if (event.properties() != null) {
             properties.putAll(event.properties());
         }
-        properties.put("eventCategory", event.category());
-        properties.put("entity", event.resourceId());
-        properties.put("message", event.operationName());
-        properties.put("hierarchy", hierarchy);
+        properties.putIfAbsent("eventCategory", event.category());
+        properties.putIfAbsent("entity", event.resourceId());
+        properties.putIfAbsent("message", event.operationName());
+        properties.putIfAbsent("hierarchy", hierarchy);
         record.put("properties", properties);
         if (event.tenantId() != null) {
             record.put("tenantId", event.tenantId());
@@ -224,27 +213,6 @@ public class ActivityLogExport implements Resettable {
     /** The export writes {@code Information} where the REST entry writes {@code Informational}. */
     static String level(String level) {
         return "Informational".equals(level) ? "Information" : level;
-    }
-
-    /**
-     * {@code {tenant}/{management groups, from the root down}/{subscription}}: where the entry's subscription sits in
-     * the tenant's hierarchy, the tenant root group being named after the tenant.
-     */
-    private String hierarchy(ActivityLogEvent event) {
-        String subscriptionId = event.subscriptionId();
-        if (subscriptionId == null) {
-            return "";
-        }
-        String tenantId = event.tenantId() != null ? event.tenantId() : directory.tenantOfSubscription(subscriptionId);
-        ManagementGroupStore.Group parent = managementGroups.parentOf(tenantId, subscriptionId);
-        List<String> chain = new ArrayList<>();
-        chain.add(parent.name());
-        for (ManagementGroupStore.Group ancestor : managementGroups.ancestors(tenantId, parent.name())) {
-            chain.add(ancestor.name());
-        }
-        Collections.reverse(chain);
-        chain.add(subscriptionId);
-        return String.join("/", chain);
     }
 
     /**

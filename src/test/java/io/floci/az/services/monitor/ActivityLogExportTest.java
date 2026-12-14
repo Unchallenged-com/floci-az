@@ -209,7 +209,7 @@ class ActivityLogExportTest {
 
     @Test
     void aFailingExportFailsNeitherTheWriteNorItsActivityLog() {
-        QuarkusMock.installMockForType(new ActivityLogExport(null, null) {
+        QuarkusMock.installMockForType(new ActivityLogExport() {
             @Override
             Exported export(ActivityLogEvent event, long durationMs) {
                 throw new IllegalStateException("export refused by the test");

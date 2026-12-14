@@ -219,6 +219,14 @@ succeeds, the body it answered as `properties.responseBody` on its `EndRequest` 
 answer can hold keys, as `listKeys` does), a failed write and a `Microsoft.Authorization` write (as Azure's recorded
 role assignment write shows) carry no answer; a failed write keeps its `statusMessage`.
 
+Every `Administrative` entry's `properties` end with the fields Resource Manager adds, as its recorded entries list
+them: `eventCategory` (`Administrative`), `entity` (the resource id), `message` (the operation name) and `hierarchy`,
+the subscription's place in its tenant (`{tenant}/{management groups, from the root down}/{subscription}`, the tenant
+root group being named after the tenant; empty outside any subscription). An `EndRequest` entry carries a
+`serviceRequestId`: `null` for the writes Resource Manager serves itself (`Microsoft.Resources`, such as resource
+groups, and `Microsoft.Authorization`, such as role assignments), as its recorded entries show, and a request id for
+the other providers.
+
 The log is kept for 90 days (`activity-log.retention-days`), as Azure keeps it, and at most `activity-log.capacity`
 entries (10000 by default; set it empty for the retention alone), in the Monitor service's store: it survives a
 restart when the storage mode writes to disk (`persistent`, `hybrid`, `wal`), and with its sequence numbers, so a
@@ -333,8 +341,8 @@ neither the operation nor the other destinations.
   `resultSignature` (`Started.`, `Succeeded.Created`), `durationMs` as a string (`0` on a start, the time since the
   start on an end), `callerIpAddress`, `correlationId`, `identity` (`authorization` with `scope` and `action`,
   `claims`), `level` (`Information` for an `Informational` entry), `properties` (the entry's own, its
-  `requestbody` and `responseBody` included, plus `eventCategory`, `entity`, `message` and `hierarchy`,
-  empty for a Policy entry) and `tenantId`.
+  `requestbody`, `responseBody`, `eventCategory`, `entity`, `message` and `hierarchy` included; a Policy entry, which
+  lacks the last four, gets them, its `hierarchy` empty) and `tenantId`.
 - **Not reproduced**: the undocumented `RoleLocation`, `Stamp` and `ReleaseVersion` fields,
   `identity.authorization.evidence` (role assignments are not evaluated), and the `audit`
   category group of a subscription setting. A failed entry's `resultSignature` is `Failed.{subStatus}`, as the

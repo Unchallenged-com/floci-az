@@ -88,7 +88,7 @@ class ActivityLogExportRecordTest {
 
     @Test
     void operationsLeftOpenPastTheCapDropOnlyTheOldestStarts() {
-        ActivityLogExport export = new ActivityLogExport(null, null);
+        ActivityLogExport export = new ActivityLogExport();
         Instant start = Instant.parse("2025-06-11T20:15:57Z");
         for (int i = 0; i < ActivityLogExport.MAX_OPEN_OPERATIONS - 1; i++) {
             export.durationMs(at("never-ended-" + i, "BeginRequest", start));

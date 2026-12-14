@@ -9,6 +9,7 @@ import io.floci.az.core.arm.ArmResourceId;
 import io.floci.az.core.arm.ArmVerdict;
 import io.floci.az.core.auth.BearerClaims;
 import io.floci.az.core.directory.AzureDirectory;
+import io.floci.az.services.managementgroups.ManagementGroupStore;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -16,10 +17,14 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -31,7 +36,9 @@ import java.util.UUID;
  * was sent as {@code properties.requestbody} on its {@code BeginRequest} entry and, when it succeeds, the body it
  * answered as {@code properties.responseBody} on its {@code EndRequest} entry, both as compact JSON text, as Resource
  * Manager records a write's bodies; a {@code Microsoft.Authorization} write logs no response body, as Azure's recorded
- * role assignment write shows.
+ * role assignment write shows. Every entry ends with the {@code eventCategory}, {@code entity}, {@code message} and
+ * {@code hierarchy} properties Resource Manager adds, and an {@code EndRequest} entry carries a
+ * {@code serviceRequestId}: {@code null} for the providers Resource Manager serves itself, as its recorded entries show.
  */
 @ApplicationScoped
 public class ActivityLogRule implements ArmRequestRule {
@@ -47,8 +54,12 @@ public class ActivityLogRule implements ArmRequestRule {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
+    /** The providers whose writes Resource Manager serves itself: their entries name no provider request. */
+    private static final Set<String> SERVED_BY_RESOURCE_MANAGER = Set.of("microsoft.resources", "microsoft.authorization");
+
     private final ActivityLog log;
     private final AzureDirectory directory;
+    private final ManagementGroupStore managementGroups;
     private final boolean enabled;
 
     /** The operations begun and not yet ended, by call identity. */
@@ -62,9 +73,11 @@ public class ActivityLogRule implements ArmRequestRule {
         Collections.synchronizedMap(new IdentityHashMap<>());
 
     @Inject
-    public ActivityLogRule(ActivityLog log, AzureDirectory directory, EmulatorConfig config) {
+    public ActivityLogRule(ActivityLog log, AzureDirectory directory, ManagementGroupStore managementGroups,
+                           EmulatorConfig config) {
         this.log = log;
         this.directory = directory;
+        this.managementGroups = managementGroups;
         this.enabled = config.services().monitor().enabled() && config.services().monitor().activityLog().enabled();
     }
 
@@ -94,7 +107,8 @@ public class ActivityLogRule implements ArmRequestRule {
         if (sent != null) {
             properties.put("requestbody", ActivityLog.json(sent));
         }
-        log.record(entry(facts, "BeginRequest", "Started", "", "Informational", properties));
+        log.record(entry(facts, "BeginRequest", "Started", "", "Informational", withResourceManagerFields(facts,
+            properties)));
         return ArmVerdict.proceed();
     }
 
@@ -112,7 +126,9 @@ public class ActivityLogRule implements ArmRequestRule {
         String subStatus = ActivityLogEvent.subStatusOf(status);
         Map<String, String> properties = new LinkedHashMap<>();
         properties.put("statusCode", subStatus);
-        properties.put("serviceRequestId", UUID.randomUUID().toString());
+        properties.put("serviceRequestId",
+            SERVED_BY_RESOURCE_MANAGER.contains(facts.resourceProviderName().toLowerCase(Locale.ROOT))
+                ? null : UUID.randomUUID().toString());
         if (!succeeded && response != null && response.getEntity() instanceof Map<?, ?> body
                 && body.get("error") instanceof Map<?, ?> error) {
             properties.put("statusMessage", ActivityLog.json(Map.of("error", error)));
@@ -125,7 +141,42 @@ public class ActivityLogRule implements ArmRequestRule {
             properties.put("responseBody", responseBody);
         }
         log.record(entry(facts, "EndRequest", succeeded ? "Succeeded" : "Failed", subStatus,
-            succeeded ? "Informational" : "Error", properties));
+            succeeded ? "Informational" : "Error", withResourceManagerFields(facts, properties)));
+    }
+
+    /**
+     * {@code properties} followed by the fields Resource Manager adds to every Administrative entry, as its recorded
+     * entries list them: the category, the resource as {@code entity}, the operation as {@code message}, and the
+     * {@code hierarchy} of the subscription.
+     */
+    private Map<String, String> withResourceManagerFields(ActivityLog.RequestFacts facts, Map<String, String> properties) {
+        properties.put("eventCategory", "Administrative");
+        properties.put("entity", facts.resourceId());
+        properties.put("message", facts.action());
+        properties.put("hierarchy", hierarchy(facts));
+        return properties;
+    }
+
+    /**
+     * The subscription's place in its tenant: the tenant root group (named after the tenant), the management groups
+     * down to the subscription's own, then the subscription, joined with {@code /}. Empty outside any subscription.
+     */
+    private String hierarchy(ActivityLog.RequestFacts facts) {
+        String subscriptionId = facts.subscriptionId();
+        if (subscriptionId == null) {
+            return "";
+        }
+        String tenantId = facts.tenantId() != null ? facts.tenantId() : directory.tenantOfSubscription(subscriptionId);
+        ManagementGroupStore.Snapshot tree = managementGroups.snapshot(tenantId);
+        ManagementGroupStore.Group parent = tree.parentOf(subscriptionId);
+        List<String> chain = new ArrayList<>();
+        chain.add(parent.name());
+        for (ManagementGroupStore.Group ancestor : tree.ancestors(parent.name())) {
+            chain.add(ancestor.name());
+        }
+        Collections.reverse(chain);
+        chain.add(subscriptionId);
+        return String.join("/", chain);
     }
 
     /**
