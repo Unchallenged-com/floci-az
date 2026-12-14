@@ -190,7 +190,7 @@ floci-az:
 | `parity-overrides.resource-group-semantics` | `FLOCI_AZ_PARITY_OVERRIDES_RESOURCE_GROUP_SEMANTICS` | on from `azure` | `true`: a resource-group re-PUT answers `200`, a resource PUT under a missing group creates the group, and groups persist in the directory store |
 | `parity-overrides.resource-group-delete` | `FLOCI_AZ_PARITY_OVERRIDES_RESOURCE_GROUP_DELETE` | on from `azure` | `true`: a resource-group `DELETE` deletes every resource in the group and answers `202` with a `Location` to poll; the generic listings also show Event Grid, Monitor and Email resources |
 | `parity-overrides.strict-resource-groups` | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_RESOURCE_GROUPS` | on from `strict` | `true`: a request for a resource under a group that does not exist is `404 ResourceGroupNotFound`, and groups are kept in the directory store |
-| `parity-overrides.strict-tokens` | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_TOKENS` | on from `strict` or `entra.validate-tokens` | An ARM request with a missing or invalid Bearer token is `401`; see [Token verification](#token-verification) |
+| `parity-overrides.strict-tokens` | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_TOKENS` | on from `strict` or `entra.validate-tokens` | An ARM or Key Vault request with a missing or invalid Bearer token is `401`; see [Token verification](#token-verification) |
 | `parity-overrides.strict-search-keys` | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_SEARCH_KEYS` | on from `strict` | The Azure AI Search data plane serves declared services only, and an `api-key` must be one of the service's admin keys; see [Azure AI Search](search.md#authentication) |
 | `parity-overrides.strict-storage-keys` | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_KEYS` | on from `strict` | Blob, Queue and Table refuse a Shared Key, Shared Key Lite or account SAS request none of the account's current keys signed, and a Shared Key request dated more than 15 minutes ago, and Queue and Table a SAS outside its start and expiry time, with `403 AuthenticationFailed`; see [Account keys](blob.md#account-keys) |
 | `parity-overrides.strict-diagnostic-settings` | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_DIAGNOSTIC_SETTINGS` | on from `strict` | A diagnostic setting is refused as Azure refuses it: a category the scope does not offer, retention, or a data sink reused for the same category; see [Diagnostic settings](monitor.md#diagnostic-settings) |
@@ -345,8 +345,10 @@ first use one subscription at the same moment, the one that registers it is serv
 The code `InvalidAuthenticationTokenTenant` is Azure's. Its status, its challenge and the message after the first sentence
 are an emulator choice, like the refusals above.
 
-Only ARM requests are checked. Data planes (Storage, Key Vault, App Configuration, ACR and others) still accept any
-Bearer token.
+The Key Vault and Managed HSM data planes check their tokens under the same switch, for their own audience and
+tenant ([Key Vault authentication](key-vault.md#authentication)); Blob, Queue and Table under `strict-storage-access`,
+and Azure AI Search under `strict-search-keys`. The other data planes (App Configuration, ACR and others) still
+accept any Bearer token.
 
 ### First use and strict subscriptions
 
@@ -624,5 +626,5 @@ servers is not publicly documented either; `409` is the likeliest.
   `prevent_deletion_if_contains_resources` works). `resource-group-delete` turns the cascade on.
 - **Shared Key / ARM auth is accepted but not verified by default**: any bearer token or Shared Key is
   honored, consistent with the rest of the emulator's permissive dev auth. `strict-tokens` turns the ARM check
-  on, and `strict-storage-keys` and `strict-storage-access` the Blob, Queue and Table checks; the other data
-  planes keep accepting any Bearer token.
+  and Key Vault checks on, `strict-storage-keys` and `strict-storage-access` the Blob, Queue and Table checks, and
+  `strict-search-keys` the Azure AI Search check; the other data planes keep accepting any Bearer token.

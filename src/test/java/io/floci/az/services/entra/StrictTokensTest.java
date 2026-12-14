@@ -1,13 +1,11 @@
 package io.floci.az.services.entra;
 
+import io.floci.az.testing.StrictTokensProfile;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-
-import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -16,26 +14,14 @@ import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
-@TestProfile(StrictTokensTest.StrictTokens.class)
+@TestProfile(StrictTokensProfile.class)
 @DisplayName("ARM: parity-overrides.strict-tokens refuses a token this emulator would not honour")
 class StrictTokensTest {
 
-    public static class StrictTokens implements QuarkusTestProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            return Map.of("floci-az.parity-overrides.strict-tokens", "true",
-                "floci-az.tenants[0].id", OTHER_TENANT,
-                "floci-az.tenants[0].display-name", "Other tenant",
-                "floci-az.tenants[0].default-domain", "other.example",
-                "floci-az.subscriptions[0].id", OTHER_SUBSCRIPTION,
-                "floci-az.subscriptions[0].tenant-id", OTHER_TENANT);
-        }
-    }
-
     private static final String TENANT = "00000000-0000-0000-0000-000000000002";
     private static final String SUBSCRIPTION = "00000000-0000-0000-0000-000000000001";
-    private static final String OTHER_TENANT = "77777777-0000-0000-0000-000000000000";
-    private static final String OTHER_SUBSCRIPTION = "77777777-1111-0000-0000-000000000000";
+    private static final String OTHER_TENANT = StrictTokensProfile.OTHER_TENANT;
+    private static final String OTHER_SUBSCRIPTION = StrictTokensProfile.OTHER_SUBSCRIPTION;
     private static final String GROUP = "/subscriptions/" + SUBSCRIPTION + "/resourceGroups/strict-tokens-rg";
     private static final String API = "?api-version=2024-03-01";
 

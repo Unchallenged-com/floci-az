@@ -86,6 +86,30 @@ self-signed certificate already carries the `*.vault.azure.net` and `*.managedhs
 SANs, so clients only need to trust the generated CA at
 `{persistent-path}/tls/floci-az-selfsigned-ca.crt`.
 
+## Authentication
+
+A request without an `Authorization` header answers `401` with the challenge
+`Bearer authorization="https://login.microsoftonline.com/{tenant}", resource="https://vault.azure.net"`
+(`https://managedhsm.azure.net` for a Managed HSM), naming the vault's tenant. By default any other `Authorization`
+header is accepted.
+
+Under `parity-overrides.strict-tokens` (on from `parity: strict` or `entra.validate-tokens`), the header must carry a
+Bearer token this emulator's Entra issued, checked as [ARM checks one](arm.md#token-verification) (signature,
+lifetime, issuer), for the vault's resource in the request's cloud (`https://vault.azure.net`, or
+`https://managedhsm.azure.net` for a Managed HSM, with or without a trailing slash) and from the vault's own tenant.
+Otherwise the request answers `401` with the same challenge and
+`{"error": {"code": "Unauthorized", "message": "..."}}`:
+
+| Refused because | `error.message` |
+|---|---|
+| the header is not a Bearer token | `AKV10000: Request is missing a Bearer, PoP, or MTLS_POP token.` |
+| the token is from another tenant | `AKV10032: Invalid issuer. Expected one of {issuers of the vault's tenant}, found {iss}.` |
+| the token is not one the emulator signed, has expired, or is for another resource | the reason, in floci-az's words |
+
+The code, the `AKV10000` message and the challenge are those of a recorded Azure answer; the `AKV10032` message is
+the one the Azure SDKs' Key Vault troubleshooting guide quotes. Azure gives the other refusals codes of their own,
+which are not documented. No access policy or role assignment is checked.
+
 ## Management plane
 
 `Microsoft.KeyVault/vaults` and `Microsoft.KeyVault/managedHSMs` are ARM resources whose `vaultUri` and

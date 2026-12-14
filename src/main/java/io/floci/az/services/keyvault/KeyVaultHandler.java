@@ -44,14 +44,17 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
     private final StorageBackend<String, StoredObject> store;
     private final EmulatorConfig config;
     private final KeyVaultArmService armService;
+    private final KeyVaultTokenGate tokenGate;
     private final KeyVaultKeys keys;
     private final KeyVaultCertificates certificates;
 
     @Inject
-    public KeyVaultHandler(StorageFactory factory, EmulatorConfig config, KeyVaultArmService armService) {
+    public KeyVaultHandler(StorageFactory factory, EmulatorConfig config, KeyVaultArmService armService,
+                           KeyVaultTokenGate tokenGate) {
         this.store = factory.create("keyvault");
         this.config = config;
         this.armService = armService;
+        this.tokenGate = tokenGate;
         this.keys = new KeyVaultKeys(store);
         this.certificates = new KeyVaultCertificates(store);
     }
@@ -117,14 +120,16 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
         // authorization URL names the routed vault's (or managed HSM's) own tenant, the authority
         // the SDK then requests its token from, rather than Azure's pan-tenant "common" alias.
         String auth = req.headers().getHeaderString("Authorization");
+        String tenant = armService.dataPlaneTenant(account, hsm);
+        String challengeResource = hsm ? "https://managedhsm.azure.net" : "https://vault.azure.net";
+        String challenge = "Bearer authorization=\"https://login.microsoftonline.com/" + tenant + "\", "
+                + "resource=\"" + challengeResource + "\"";
         if (auth == null || auth.isEmpty()) {
-            String challengeResource = hsm ? "https://managedhsm.azure.net" : "https://vault.azure.net";
-            return Response.status(401)
-                    .header("WWW-Authenticate",
-                            "Bearer authorization=\"https://login.microsoftonline.com/"
-                            + armService.dataPlaneTenant(account, hsm) + "\", "
-                            + "resource=\"" + challengeResource + "\"")
-                    .build();
+            return Response.status(401).header("WWW-Authenticate", challenge).build();
+        }
+        Optional<Response> refused = tokenGate.refusal(req, hsm, tenant, challenge);
+        if (refused.isPresent()) {
+            return refused.get();
         }
 
         // Root probe — azurerm provider polls this to confirm the vault is reachable.
