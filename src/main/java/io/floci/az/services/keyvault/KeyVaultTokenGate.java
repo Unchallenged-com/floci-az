@@ -56,7 +56,9 @@ public class KeyVaultTokenGate {
     public Optional<Response> refusal(AzureRequest request, boolean hsm, String tenant, String challenge) {
         String authorization = request.headers().getHeaderString("Authorization");
         if (authorization == null || authorization.isEmpty()) {
-            return Optional.of(unauthorized(MISSING_TOKEN, challenge));
+            // Only a vault's answer is recorded with a body; a Managed HSM keeps the challenge alone.
+            return Optional.of(hsm ? Response.status(401).header("WWW-Authenticate", challenge).build()
+                    : unauthorized(MISSING_TOKEN, challenge));
         }
         if (!config.strictTokens()) {
             return Optional.empty();

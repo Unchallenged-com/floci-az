@@ -90,8 +90,9 @@ SANs, so clients only need to trust the generated CA at
 
 A request without an `Authorization` header answers `401` with the challenge
 `Bearer authorization="https://login.microsoftonline.com/{tenant}", resource="https://vault.azure.net"`
-(`https://managedhsm.azure.net` for a Managed HSM), naming the vault's tenant, and
-`{"error": {"code": "Unauthorized", "message": "AKV10000: Request is missing a Bearer, PoP, or MTLS_POP token."}}`.
+(`https://managedhsm.azure.net` for a Managed HSM), naming the vault's tenant. A vault's answer also carries
+`{"error": {"code": "Unauthorized", "message": "AKV10000: Request is missing a Bearer, PoP, or MTLS_POP token."}}`,
+as a recorded Azure answer does; a Managed HSM's has no body, as no recording shows one.
 By default any other `Authorization` header is accepted.
 
 Under `parity-overrides.strict-tokens` (on from `parity: strict` or `entra.validate-tokens`), the header must carry a

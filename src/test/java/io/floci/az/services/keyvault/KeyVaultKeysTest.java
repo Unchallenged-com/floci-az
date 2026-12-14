@@ -463,6 +463,17 @@ class KeyVaultKeysTest {
     }
 
     @Test
+    @DisplayName("a Managed HSM request without credentials gets the challenge alone, no Azure body being recorded")
+    void managedHsmUnauthorizedChallengeHasNoBody() {
+        given().header("Host", "hsm1.managedhsm.azure.net:4577")
+                .when().put("/secrets/foo" + API)
+                .then().statusCode(401)
+                .header("WWW-Authenticate", equalTo("Bearer authorization=\"https://login.microsoftonline.com/"
+                        + DEFAULT_TENANT + "\", resource=\"https://managedhsm.azure.net\""))
+                .body(emptyString());
+    }
+
+    @Test
     @DisplayName("bearer challenge names the routed vault's own tenant, the default for an unprovisioned account")
     void challengeNamesTheRoutedAccountsTenant() {
         String tenant = "11111111-1111-1111-1111-111111111114";
