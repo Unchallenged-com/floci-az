@@ -208,7 +208,8 @@ level with the refusal's error, as Azure shows validation and policy refusals in
 request refused because its subscription is unknown or read-only is not. Reads and listings are not
 logged, as in Azure. Entries carry the caller and
 claims of the request's bearer token, the `x-ms-correlation-request-id` and `x-ms-client-request-id`
-headers, the `authorization` action and scope, the `httpRequest` method, uri and client address, and
+headers, the `authorization` action and scope, the `httpRequest` method, uri and client address (behind a reverse
+proxy, see [Behind a reverse proxy](../configuration/docker-compose.md#behind-a-reverse-proxy)), and
 the resource's id, type, provider, group and subscription. Operation names follow ARM:
 `Microsoft.Storage/storageAccounts/write`, `.../delete`, `.../listKeys/action`,
 `Microsoft.Resources/subscriptions/resourceGroups/write`.

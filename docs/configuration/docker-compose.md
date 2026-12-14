@@ -211,6 +211,25 @@ networks:
   app-net:
 ```
 
+### Behind a reverse proxy
+
+The caller's address that floci-az records (the Activity Log's `httpRequest.clientIpAddress`) is the address of the
+connection it received the request on. An `X-Forwarded-For` header is not read on its own, since any client can
+send one. Behind a reverse proxy, Quarkus's proxy settings make the address that proxy forwards the caller's, from
+the proxies they name only:
+
+```yaml
+    environment:
+      QUARKUS_HTTP_PROXY_PROXY_ADDRESS_FORWARDING: "true"
+      QUARKUS_HTTP_PROXY_ALLOW_X_FORWARDED: "true"
+      QUARKUS_HTTP_PROXY_TRUSTED_PROXIES: 10.0.0.5   # the proxy's address or range
+```
+
+- Quarkus takes the first address of `X-Forwarded-For`: the proxy must set the header to the address its own
+  connection came from, replacing any the client sent (nginx's `proxy_set_header X-Forwarded-For $remote_addr`).
+- With `FLOCI_AZ_TLS_ENABLED`, every connection reaches Quarkus from floci-az's own TLS proxy on `127.0.0.1`:
+  trusting `127.0.0.1` would trust every client's header.
+
 ---
 
 ## Environment Variable Reference
