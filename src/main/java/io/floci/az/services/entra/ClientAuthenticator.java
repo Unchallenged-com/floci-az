@@ -2,6 +2,7 @@ package io.floci.az.services.entra;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.services.entra.DirectoryReader.DirectoryApplication;
+import io.floci.az.services.entra.DirectoryReader.DirectoryServicePrincipal;
 import io.floci.az.services.entra.DirectoryReader.PasswordCredential;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -21,6 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <ul>
  *   <li>no {@code client_id}: AADSTS900144</li>
  *   <li>a {@code client_id} not registered in the tenant's directory: AADSTS700016</li>
+ *   <li>a {@code client_id} whose service principal is disabled ({@code accountEnabled: false}): AADSTS7000112</li>
  *   <li>a secret that matches none of the application's secrets, or one not yet valid: AADSTS7000215</li>
  *   <li>a secret that matches but is past its end date: AADSTS7000222</li>
  *   <li>a grant that needs a confidential client (client_credentials) with neither a secret nor
@@ -81,6 +83,11 @@ public class ClientAuthenticator {
         Optional<DirectoryApplication> app = directory.applicationByAppId(tenant.directoryTenantId(), clientId);
         if (app.isEmpty()) {
             return reject(AadstsError.APPLICATION_NOT_FOUND, clientId, tenant.tenantId());
+        }
+        Optional<DirectoryServicePrincipal> principal =
+                directory.servicePrincipalByAppId(tenant.directoryTenantId(), clientId);
+        if (principal.isPresent() && !principal.get().accountEnabled()) {
+            return reject(AadstsError.APPLICATION_DISABLED, clientId, principal.get().displayName());
         }
         String secret = credentials.clientSecret();
         if (secret != null) {

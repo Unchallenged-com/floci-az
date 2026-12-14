@@ -7,6 +7,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 
+import java.time.Instant;
+
 /**
  * {@code grant_type=password} (resource owner password credentials): a delegated token for
  * {@code username}. Directory password validation is opt-in.
@@ -84,7 +86,7 @@ public class PasswordGrant implements GrantHandler {
                 && Scopes.values(request.scope()).contains("offline_access")) {
             refreshToken = store.issueRefreshToken(new RefreshToken(request.tenantId(), request.directoryTenantId(),
                     request.clientId(), user.id(), request.scope(), request.clientCredentialPresent(), false,
-                    RefreshTokenGrant.expiry(false)));
+                    RefreshTokenGrant.expiry(false), Instant.now()));
         }
         return responses.token(token, idToken, request.lifetimeSeconds(), scp, clientInfo, refreshToken);
     }

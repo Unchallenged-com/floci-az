@@ -101,7 +101,8 @@ public class AuthorizationCodeGrant implements GrantHandler {
         if (request.v2() && Scopes.values(authCode.scope()).contains("offline_access")) {
             boolean spa = directory.hasRedirectUri(request.directoryTenantId(), appId, "spa", authCode.redirectUri());
             refreshToken = store.issueRefreshToken(new RefreshToken(request.tenantId(), request.directoryTenantId(),
-                    clientId, user.id(), authCode.scope(), confidential, spa, RefreshTokenGrant.expiry(spa)));
+                    clientId, user.id(), authCode.scope(), confidential, spa, RefreshTokenGrant.expiry(spa),
+                    Instant.now()));
         }
         String clientInfo = "1".equals(request.form().get("client_info"))
                 ? responses.clientInfo(user.id(), request.directoryTenantId()) : null;

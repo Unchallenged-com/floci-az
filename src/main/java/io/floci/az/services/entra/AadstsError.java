@@ -30,6 +30,10 @@ public enum AadstsError {
     REFRESH_TOKEN_INVALID(70000, "invalid_grant", 400,
             "refresh token is invalid, revoked, or does not match the client, tenant or user"),
     REFRESH_TOKEN_EXPIRED(700082, "invalid_grant", 400, "refresh token has expired due to inactivity"),
+    REFRESH_TOKEN_REVOKED(50173, "invalid_grant", 400,
+            "The provided grant has expired due to it being revoked, a fresh auth token is needed. The user might "
+                    + "have changed or reset their password. The grant was issued on '%s' and the TokensValidFrom "
+                    + "date (before which tokens are not valid) for this user is '%s'."),
     SPA_REFRESH_TOKEN_EXPIRED(700084, "invalid_grant", 400,
             "refresh token was issued to a single-page app and has reached its fixed lifetime"),
     INVALID_SCOPE(70011, "invalid_scope", 400, "The provided value for the input parameter 'scope' is not valid."),
@@ -39,6 +43,7 @@ public enum AadstsError {
     PASSWORD_CHANGE_REQUIRED(50055, "invalid_grant", 400, "The password has expired and must be changed."),
     MISSING_REQUIRED_PARAMETER(900144, "invalid_request", 400,
             "The request body must contain the following parameter: '%s'."),
+    APPLICATION_DISABLED(7000112, "unauthorized_client", 400, "Application '%s'(%s) is disabled."),
     APPLICATION_NOT_FOUND(700016, "unauthorized_client", 400,
             "Application with identifier '%s' was not found in the directory '%s'. This can happen if the "
                     + "application has not been installed by the administrator of the tenant or consented to by "

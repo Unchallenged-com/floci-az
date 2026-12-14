@@ -167,8 +167,10 @@ the same user in that directory. Invalid, revoked, expired or incorrectly bound 
 `invalid_grant`. Expiry uses AADSTS700082, or AADSTS700084
 for the fixed SPA lifetime. Refresh state uses the existing Entra storage mode and persists only
 token digests. Issuance removes expired records at most once a minute, including on the first
-issuance after restart. Emulator reset clears all refresh state. Cross-tenant consent, B2B sessions, password-change
-revocation and Graph's `revokeSignInSessions` action are not modelled. The v1.0 refresh grant is
+issuance after restart. Emulator reset clears all refresh state. Graph's
+[`revokeSignInSessions`](graph.md#revokesigninsessions) revokes a user's refresh tokens under
+`validate-user-credentials` (see [User credential validation](#user-credential-validation)). Cross-tenant consent,
+B2B sessions and password-change revocation are not modelled. The v1.0 refresh grant is
 not implemented.
 
 **Group membership** for the signed-in user is *not* embedded in the token (no `groups` claim, matching
@@ -224,6 +226,7 @@ both get a token, and the first unregistered `client_id` is logged once at `WARN
 | Request | Response |
 |---|---|
 | a `client_id` not registered in the tenant | `400` `unauthorized_client`, `AADSTS700016` |
+| a `client_id` whose service principal has `accountEnabled: false` ([disabled through Graph](graph.md#update-a-service-principal)) | `400` `unauthorized_client`, `AADSTS7000112` |
 | a secret that matches none of the app's secrets, or one before its `startDateTime` | `401` `invalid_client`, `AADSTS7000215` |
 | a secret that matches but is past its `endDateTime` | `401` `invalid_client`, `AADSTS7000222` |
 | `client_credentials` with neither a secret nor a `client_assertion` | `401` `invalid_client`, `AADSTS7000218` |
@@ -267,7 +270,12 @@ V2 password grants for directory users issue a refresh token only for an explici
 scope and a supplied client id. Renewal uses the existing client, tenant and token checks. With
 user validation enabled, both password-flow and code-flow refresh sessions also reject disabled
 accounts and either forced-password-change flag, returning `invalid_grant`/`AADSTS70000`.
-Deleted users are rejected regardless of the setting. With validation off, account status is not checked.
+A refresh token from a sign-in before the user's `signInSessionsValidFromDateTime`, which Graph's
+[`revokeSignInSessions`](graph.md#revokesigninsessions) sets, returns `invalid_grant`/`AADSTS50173`; a renewed
+token keeps the time of the sign-in it came from, and a refresh token stored before that time was recorded is
+treated as revoked once the user's sessions are. Deleted users are rejected regardless of the setting. With
+validation off, account status and revocation are not checked. Users, their `accountEnabled` and their passwords
+can be written through [Graph](graph.md#create-read-and-update-users) as well as the seed.
 
 This subset follows the [ROPC grant](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth-ropc)
 and [passwordProfile](https://learn.microsoft.com/en-us/graph/api/resources/passwordprofile?view=graph-rest-1.0)

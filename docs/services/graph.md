@@ -2,8 +2,9 @@
 
 A narrow slice of Microsoft Graph at `/v1.0/...`, added alongside
 [Entra ID phase 2](entra.md) ([#120](https://github.com/floci-io/floci-az/issues/120)): service
-principal discovery (used by the azurerm provider), creating and deleting groups, managing their
-membership, and looking users up and deleting them; not a general-purpose Graph emulator. Directory data (users, groups, membership) is shared with
+principal discovery (used by the azurerm provider), disabling a service principal, creating and deleting
+groups, managing their membership, creating, reading, updating and deleting users, and revoking their sessions;
+not a general-purpose Graph emulator. Directory data (users, groups, membership) is shared with
 [Microsoft Entra ID](entra.md): a token's `oid` claim and a Graph lookup resolve to the same
 directory identity, and the [dev seed](entra.md#default-tenant--dev-credentials) (dev user + dev
 group) is available here too.
@@ -17,7 +18,12 @@ group) is available here too.
 | `POST /v1.0/groups` | Create a group: `201` with Graph's default group properties |
 | `DELETE /v1.0/groups/{id}` | Delete a group |
 | `GET /v1.0/users?$filter=mail eq '{address}'` | List users, optionally filtered |
+| `POST /v1.0/users` | Create a user: `201` with Graph's default user properties |
+| `GET /v1.0/users/{id}` | One user, by object id or userPrincipalName, with `$select` for other properties |
+| `PATCH /v1.0/users/{id}` | Update a user (`accountEnabled`, `passwordProfile` and the rest): `204` |
 | `DELETE /v1.0/users/{id}` | Delete a user, by object id or userPrincipalName |
+| `POST /v1.0/users/{id}/revokeSignInSessions` | Revoke the user's refresh tokens: `200`, `{"value": true}` |
+| `PATCH /v1.0/servicePrincipals/{id}` or `servicePrincipals(appId='{id}')` | Update a service principal (`accountEnabled` and the rest): `204` |
 | `POST /v1.0/users/{id}/getMemberGroups` | Group object ids a user directly belongs to |
 | `POST /v1.0/groups/{id}/members/$ref` | Add a member to a group |
 | `DELETE /v1.0/groups/{id}/members/{id}/$ref` | Remove a member from a group |
@@ -110,8 +116,86 @@ curl -sG http://localhost:4577/v1.0/users --data-urlencode "\$filter=mail eq 'de
 `DELETE /v1.0/users/{id}` takes the object id or the userPrincipalName and answers `204 No Content`,
 or `404 Request_ResourceNotFound` for a user that is not there. The user is removed at once, with its
 group memberships and its ownership of groups and applications. As with groups, Graph's 30 days in
-`deletedItems` are not modeled. Users themselves come from the [directory seed](entra.md): there is no
-`POST /v1.0/users`.
+`deletedItems` are not modeled.
+
+### Create, read and update users
+
+`POST /v1.0/users` creates a user from the [user resource](https://learn.microsoft.com/en-us/graph/api/user-post-users?view=graph-rest-1.0)
+sent. `accountEnabled`, `displayName`, `mailNickname`, `passwordProfile` (with a `password`) and
+`userPrincipalName` are required:
+
+```bash
+curl -s -X POST http://localhost:4577/v1.0/users -H "Content-Type: application/json" -d '{
+  "accountEnabled": true,
+  "displayName": "Adele Vance",
+  "mailNickname": "AdeleV",
+  "userPrincipalName": "AdeleV@contoso.com",
+  "passwordProfile": {"forceChangePasswordNextSignIn": true, "password": "xWwvJ]6NMw+bWH-d"}
+}'
+```
+
+The answer is `201 Created`, `@odata.context` `.../$metadata#users/$entity`, a new `id` and Graph's default user
+properties. The writable properties sent are stored; read-only ones (`id`, `createdDateTime`,
+`signInSessionsValidFromDateTime` and the like) are ignored. The password is stored as a salted hash, never
+answered, and is what [`validate-user-credentials`](entra.md#user-credential-validation) checks a password grant
+against.
+
+- A missing required property answers `400 Request_BadRequest`,
+  `A value is required for property '{name}' of resource 'User'.`; a `passwordProfile` without a `password`, a
+  flag that is not a boolean, a `displayName` over 256 characters or a `mailNickname` over 64 or outside the alias
+  characters answer `Invalid value specified for property '{name}' of resource 'User'.`
+- A `userPrincipalName` outside Entra's [username policy](https://learn.microsoft.com/en-us/entra/identity/authentication/concept-sspr-policy#username-policies)
+  (`A-Z a-z 0-9 ' . - _ ! # ^ ~` before a single `@`, no period just before it, at most 64 characters before
+  it, 48 after and 113 in all) answers `Property userPrincipalName is invalid.`
+- A password outside Entra's [password policy](https://learn.microsoft.com/en-us/entra/identity/authentication/concept-sspr-policy#microsoft-entra-password-policies)
+  (8 to 256 of its characters, from three of lowercase, uppercase, digits and symbols) answers
+  `The specified password does not comply with password complexity requirements. Please provide a different password.`
+- A `userPrincipalName` another user has, ignoring case, answers `400 Request_BadRequest`,
+  `Another object with the same value for property userPrincipalName already exists.`, with an `ObjectConflict`
+  detail.
+- The domain of a `userPrincipalName` is not checked against the tenant's verified domains, which this
+  emulator does not model; banned passwords and the user's name inside the password are not checked either.
+
+`GET /v1.0/users/{id}` answers the default properties, and with `$select=accountEnabled,signInSessionsValidFromDateTime`
+the properties named, `@odata.context` `.../$metadata#users(accountEnabled,signInSessionsValidFromDateTime)/$entity`.
+`passwordProfile` is always `null`, and an account without `accountEnabled` (a seeded one) is enabled.
+
+`PATCH /v1.0/users/{id}` replaces the properties it names and keeps the rest, a `null` clearing one, and answers
+`204 No Content`; the checks above apply to the values it sends, and `displayName` cannot be cleared. A
+`passwordProfile` is merged into the stored one: `{"forceChangePasswordNextSignIn": true}` keeps the password,
+and a `password` resets it. A changed `userPrincipalName` finds the user from then on, and the old one no longer
+does. With [`validate-user-credentials`](entra.md#user-credential-validation), `accountEnabled: false` refuses the
+user's password grants (`AADSTS50057`) and refresh tokens until it is set back to `true`. An admin password reset
+does not revoke refresh tokens: Microsoft documents that only for resets made in its admin portals; revoke them with
+`revokeSignInSessions`.
+
+### `revokeSignInSessions`
+
+`POST /v1.0/users/{id}/revokeSignInSessions` sets the user's `signInSessionsValidFromDateTime` to now and answers,
+as the [reference](https://learn.microsoft.com/en-us/graph/api/user-revokesigninsessions?view=graph-rest-1.0) shows:
+
+```json
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#Edm.Boolean",
+  "value": true
+}
+```
+
+With [`validate-user-credentials`](entra.md#user-credential-validation), a refresh token from a sign-in before that
+time, renewed or not, is refused with `400 invalid_grant`, `AADSTS50173`; the user signs in again for a new one.
+Access tokens already issued stay valid until they expire, as on Entra. Microsoft's few minutes of delay are not
+modeled: the revocation is immediate. `/me/revokeSignInSessions` is not served.
+
+### Update a service principal
+
+`PATCH /v1.0/servicePrincipals/{id}` and `PATCH /v1.0/servicePrincipals(appId='{appId}')` replace the properties
+the [update reference](https://learn.microsoft.com/en-us/graph/api/serviceprincipal-update?view=graph-rest-1.0)
+lists and answer `204 No Content`; `404 Request_ResourceNotFound` for a principal that is not there. `id`, `appId`
+and `passwordCredentials` are refused with `400`, and `accountEnabled` must be a boolean. With
+[`validate-client-credentials`](entra.md#client-credential-validation), the application of a principal with
+`accountEnabled: false` gets no token, whatever the grant: `400 unauthorized_client`,
+`AADSTS7000112: Application '{appId}'({displayName}) is disabled.` Its tokens already issued stay valid until they
+expire.
 
 ### `getMemberGroups`
 
@@ -196,8 +280,8 @@ removes it the same way.
 
 ## Out of scope
 
-Full Graph CRUD beyond the slice above (service principals beyond discovery, creating and updating
-users, reading and updating one group and listing its owners, `deletedItems`, the `beta` endpoint
+Full Graph CRUD beyond the slice above (service principals beyond discovery and update, `/me`, reading and
+updating one group and listing its owners, `deletedItems`, the `beta` endpoint
 the azuread Terraform provider uses, directory roles, conditional access, application `keyCredentials`, API permissions and
 `requiredResourceAccess`, federated identity credentials) remains open
 ([#23](https://github.com/floci-io/floci-az/issues/23)).

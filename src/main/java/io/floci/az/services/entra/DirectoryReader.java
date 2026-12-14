@@ -33,8 +33,10 @@ public class DirectoryReader {
         this.store = store;
     }
 
+    /** {@code signInSessionsValidFrom}: refresh tokens signed in for before it are revoked; null when never reset. */
     public record DirectoryUser(String id, String tenantId, String userPrincipalName, String displayName,
-                                String mail, boolean accountEnabled, boolean passwordChangeRequired) {
+                                String mail, boolean accountEnabled, boolean passwordChangeRequired,
+                                Instant signInSessionsValidFrom) {
     }
 
     public record DirectoryGroup(String id, String tenantId, String displayName, boolean securityEnabled) {
@@ -44,7 +46,8 @@ public class DirectoryReader {
                                        List<PasswordCredential> passwordCredentials) {
     }
 
-    public record DirectoryServicePrincipal(String id, String tenantId, String appId, String displayName) {
+    public record DirectoryServicePrincipal(String id, String tenantId, String appId, String displayName,
+                                            boolean accountEnabled) {
     }
 
     /**
@@ -132,7 +135,8 @@ public class DirectoryReader {
         return new DirectoryUser(object.id(), object.tenantId(), object.text("userPrincipalName"),
                 object.text("displayName"), object.text("mail"), object.props().path("accountEnabled").asBoolean(true),
                 profile.path("forceChangePasswordNextSignIn").asBoolean(false)
-                        || profile.path("forceChangePasswordNextSignInWithMfa").asBoolean(false));
+                        || profile.path("forceChangePasswordNextSignInWithMfa").asBoolean(false),
+                instantOrNull(object.props(), GraphDirectoryStore.SIGN_IN_SESSIONS_VALID_FROM));
     }
 
     private static DirectoryGroup toGroup(DirectoryObject object) {
@@ -164,7 +168,7 @@ public class DirectoryReader {
 
     private static DirectoryServicePrincipal toServicePrincipal(DirectoryObject object) {
         return new DirectoryServicePrincipal(object.id(), object.tenantId(), object.text("appId"),
-                object.text("displayName"));
+                object.text("displayName"), object.props().path("accountEnabled").asBoolean(true));
     }
 
     private SecretHash secretHash(DirectoryObject object, JsonNode node) {

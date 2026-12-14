@@ -55,6 +55,11 @@ class AadstsCatalogGoldenTest {
                         "refresh token is invalid, revoked, or does not match the client, tenant or user"));
         GOLDEN.put(AadstsError.REFRESH_TOKEN_EXPIRED,
                 new Entry(700082, "invalid_grant", 400, "refresh token has expired due to inactivity"));
+        GOLDEN.put(AadstsError.REFRESH_TOKEN_REVOKED,
+                new Entry(50173, "invalid_grant", 400,
+                        "The provided grant has expired due to it being revoked, a fresh auth token is needed. The "
+                                + "user might have changed or reset their password. The grant was issued on '%s' and "
+                                + "the TokensValidFrom date (before which tokens are not valid) for this user is '%s'."));
         GOLDEN.put(AadstsError.SPA_REFRESH_TOKEN_EXPIRED,
                 new Entry(700084, "invalid_grant", 400,
                         "refresh token was issued to a single-page app and has reached its fixed lifetime"));
@@ -71,6 +76,8 @@ class AadstsCatalogGoldenTest {
         GOLDEN.put(AadstsError.MISSING_REQUIRED_PARAMETER,
                 new Entry(900144, "invalid_request", 400,
                         "The request body must contain the following parameter: '%s'."));
+        GOLDEN.put(AadstsError.APPLICATION_DISABLED,
+                new Entry(7000112, "unauthorized_client", 400, "Application '%s'(%s) is disabled."));
         GOLDEN.put(AadstsError.APPLICATION_NOT_FOUND,
                 new Entry(700016, "unauthorized_client", 400,
                         "Application with identifier '%s' was not found in the directory '%s'. This can happen if "

@@ -66,9 +66,14 @@ public class RefreshTokenGrant implements GrantHandler {
         }
         String scope = request.scope() == null || request.scope().isBlank() ? grant.scope() : request.scope();
         DirectoryUser user = directory.user(grant.directoryTenantId(), grant.userObjectId()).orElse(null);
-        if (user == null || (config.services().entra().validateUserCredentials()
-                && (!user.accountEnabled() || user.passwordChangeRequired()))) {
+        boolean enforced = config.services().entra().validateUserCredentials();
+        if (user == null || (enforced && (!user.accountEnabled() || user.passwordChangeRequired()))) {
             return responses.error(AadstsError.REFRESH_TOKEN_INVALID);
+        }
+        Instant validFrom = user.signInSessionsValidFrom();
+        // A token stored before sign-in times were recorded cannot show it postdates a revocation.
+        if (enforced && validFrom != null && (grant.authTime() == null || grant.authTime().isBefore(validFrom))) {
+            return responses.error(AadstsError.REFRESH_TOKEN_REVOKED, grant.authTime(), validFrom);
         }
 
         String access = issuer.issue(new TokenIssuer.TokenSpec(request.tenantId(), request.issuer(), request.appId(),
@@ -80,7 +85,7 @@ public class RefreshTokenGrant implements GrantHandler {
                 user.displayName(), user.userPrincipalName(), user.mail()) : null;
         RefreshToken replacement = new RefreshToken(grant.tenantId(), grant.directoryTenantId(), grant.clientId(),
                 grant.userObjectId(), grant.scope(), grant.confidentialClient(), grant.spa(),
-                grant.spa() ? grant.expiresAt() : expiry(false));
+                grant.spa() ? grant.expiresAt() : expiry(false), grant.authTime());
         String renewed = store.renewRefreshToken(token, grant, replacement).orElse(null);
         if (renewed == null) {
             return responses.error(AadstsError.REFRESH_TOKEN_INVALID);

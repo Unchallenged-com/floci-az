@@ -31,7 +31,7 @@ class RefreshTokenStoreTest {
 
     private static RefreshToken grant() {
         return new RefreshToken("tenant", "tenant", "client", "user", "openid offline_access",
-                false, false, Instant.now().plusSeconds(3600));
+                false, false, Instant.now().plusSeconds(3600), Instant.now());
     }
 
     @Test
@@ -79,7 +79,7 @@ class RefreshTokenStoreTest {
         GraphDirectoryStore directory = new GraphDirectoryStore(backend, "tenant");
         directory.put(GraphDirectoryStore.user("tenant", "user", "user@example.test", "User", null));
         String expiring = store.issueRefreshToken(new RefreshToken("tenant", "tenant", "client", "user",
-                "openid offline_access", false, false, now.plusSeconds(60)));
+                "openid offline_access", false, false, now.plusSeconds(60), now));
         String valid = store.issueRefreshToken(grant());
         when(clock.instant()).thenReturn(now.plusSeconds(59));
         store.issueRefreshToken(grant());
@@ -96,7 +96,7 @@ class RefreshTokenStoreTest {
     void theFirstIssuanceAfterRestartRemovesPreviouslyExpiredRecords() {
         EntraStore original = store();
         String expired = original.issueRefreshToken(new RefreshToken("tenant", "tenant", "client", "user",
-                "openid offline_access", false, false, Instant.now().minusSeconds(1)));
+                "openid offline_access", false, false, Instant.now().minusSeconds(1), Instant.now()));
         String valid = original.issueRefreshToken(grant());
         EntraStore restarted = store();
         restarted.issueRefreshToken(grant());
