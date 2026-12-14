@@ -1,0 +1,12 @@
+{
+  "tenantId": "eeeeeeee-0000-0000-0000-000000000002",
+  "users": [{
+    "id": "eeeeeeee-1111-1111-1111-000000000001",
+    "userPrincipalName": "reader@other.example",
+    "displayName": "Other tenant reader",
+    "mail": "reader@other.example",
+    "passwordProfile": {
+      "password": "other-tenant-development-only"
+    }
+  }]
+}

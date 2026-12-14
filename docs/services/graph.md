@@ -8,6 +8,13 @@ membership, and looking users up and deleting them; not a general-purpose Graph 
 directory identity, and the [dev seed](entra.md#default-tenant--dev-credentials) (dev user + dev
 group) is available here too.
 
+A request acts in the directory of the tenant its Bearer token was issued in (`tid`, read from the
+token; verifying the token is not this page's concern): each tenant the emulator holds, the default one
+and those configured under [`tenants`](arm.md#configuration), has its own directory, the one Entra's
+token endpoint signs its users in from ([Tenants](entra.md#tenants)). A request without a token, or
+whose token names a tenant the emulator does not hold, acts in the default tenant's directory. Below,
+"the tenant" is the request's.
+
 ## Endpoints
 
 | Path | Purpose |
@@ -36,7 +43,7 @@ does. Only **direct** membership is modeled: there is no nested-group transitivi
 
 ### List groups and expand members
 
-`GET /v1.0/groups` lists groups in the default tenant's directory. `$filter` supports `eq`
+`GET /v1.0/groups` lists groups in the tenant's directory. `$filter` supports `eq`
 and `in` with string values on `id` or `displayName`; escape an apostrophe inside a value
 as two apostrophes. Add `$expand=members` to include each group's direct users, groups and
 service principals. An empty group has `members: []`; members are omitted without expansion.
@@ -97,7 +104,7 @@ serves no `deletedItems`, so a deleted group cannot be restored.
 
 ### List and delete users
 
-`GET /v1.0/users` lists the default tenant's users with Graph's default properties: `businessPhones`,
+`GET /v1.0/users` lists the tenant's users with Graph's default properties: `businessPhones`,
 `displayName`, `givenName`, `jobTitle`, `mail`, `mobilePhone`, `officeLocation`, `preferredLanguage`,
 `surname`, `userPrincipalName` and `id`, a property the user has no value for being `null`.
 `$filter` supports `eq` and `in` with string values on `id`, `displayName`, `mail` or

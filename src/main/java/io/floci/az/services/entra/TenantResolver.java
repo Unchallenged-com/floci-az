@@ -1,9 +1,10 @@
 package io.floci.az.services.entra;
 
 /**
- * Resolves which tenant a request acts in. The one implementation today,
- * {@link ConfiguredTenantResolver}, knows only {@code entra.default-tenant-id}; a resolver backed by
- * a tenant registry can replace it without touching its callers.
+ * Resolves which tenant a request acts in, and whose directory serves it. The one implementation today,
+ * {@link ConfiguredTenantResolver}, knows the default tenant and the configured ones; another can replace it
+ * without touching its callers. Entra's endpoints and Graph resolve through it alike, so a token's {@code oid}
+ * and a Graph lookup always read the same directory.
  */
 public interface TenantResolver {
 

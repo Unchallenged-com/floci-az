@@ -33,7 +33,7 @@ class GraphGroupContextTest {
     void groupContextUsesTheDirectoryTenantsCloud(String cloud, String endpoint) throws Exception {
         String tenantId = "directory-tenant";
         TenantResolver tenants = mock(TenantResolver.class);
-        when(tenants.defaultTenant()).thenReturn(new TenantRef("token-tenant", tenantId, true));
+        when(tenants.resolve(null, null)).thenReturn(new TenantRef("token-tenant", tenantId, true));
         AzureDirectory azureDirectory = mock(AzureDirectory.class);
         when(azureDirectory.cloudOfTenant(tenantId)).thenReturn(CloudCatalog.forNameOrPublic(cloud));
         GraphDirectoryStore store = mock(GraphDirectoryStore.class);

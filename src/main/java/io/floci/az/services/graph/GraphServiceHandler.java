@@ -4,6 +4,7 @@ import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
 import io.floci.az.core.JacksonConfig;
+import io.floci.az.core.auth.TokenTenantHint;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.directory.AzureDirectory;
@@ -17,6 +18,7 @@ import io.floci.az.services.entra.GraphDirectoryStore;
 import io.floci.az.services.entra.TenantResolver;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
@@ -38,7 +40,9 @@ import java.util.function.Predicate;
  *
  * <p>Directory data (users, groups, membership) lives in {@link GraphDirectoryStore}: it is the
  * same directory the Entra token claims are drawn from, so a token's {@code oid} and a Graph lookup
- * resolve to one identity. Every request acts in the default tenant's directory.
+ * resolve to one identity. A request acts in the directory of its token's tenant ({@code tid}, read as
+ * {@link TokenTenantHint} reads it), as {@link TenantResolver} resolves it for Entra's token endpoint; a
+ * request without one, or for a tenant the emulator does not hold, acts in the default tenant's directory.
  *
  * <ul>
  *   <li>{@code GET v1.0/servicePrincipals} — service principal discovery, used by the azurerm
@@ -93,55 +97,56 @@ public class GraphServiceHandler implements AzureServiceHandler {
         }
         String sub = path.substring("v1.0/".length());
         String[] segments = sub.split("/");
+        String tenantId = tenantId(request);
 
         Response applications = new GraphApplications(store, mapper, new GraphResponses(mapper), random,
-                graphBase(request), config.services().entra().defaultTenantId()).handle(request, segments);
+                graphBase(request), tenantId).handle(request, segments);
         if (applications != null) {
             return applications;
         }
 
         if (segments.length == 1 && "groups".equals(segments[0])) {
             return switch (request.method()) {
-                case "GET" -> listGroups(request);
-                case "POST" -> groups().create(request);
+                case "GET" -> listGroups(request, tenantId);
+                case "POST" -> groups(tenantId).create(request);
                 default -> methodNotAllowed();
             };
         }
         if (segments.length == 2 && "groups".equals(segments[0])) {
             return "DELETE".equals(request.method())
-                    ? groups().delete(segments[1])
+                    ? groups(tenantId).delete(segments[1])
                     : methodNotAllowed();
         }
         if (segments.length == 1 && "users".equals(segments[0])) {
             return "GET".equals(request.method())
-                    ? users().list(request)
+                    ? users(tenantId).list(request)
                     : methodNotAllowed();
         }
         if (segments.length == 2 && "users".equals(segments[0])) {
             return "DELETE".equals(request.method())
-                    ? users().delete(segments[1])
+                    ? users(tenantId).delete(segments[1])
                     : methodNotAllowed();
         }
         if (segments.length == 1 && "servicePrincipals".equals(segments[0])) {
             return "GET".equals(request.method())
-                    ? servicePrincipals(request.queryParams().get("$filter"))
+                    ? servicePrincipals(request.queryParams().get("$filter"), tenantId)
                     : methodNotAllowed();
         }
         if (segments.length == 3 && "users".equals(segments[0]) && "getMemberGroups".equals(segments[2])) {
             return "POST".equals(request.method())
-                    ? getMemberGroups(segments[1], request)
+                    ? getMemberGroups(segments[1], request, tenantId)
                     : methodNotAllowed();
         }
         if (segments.length == 4 && "groups".equals(segments[0]) && "members".equals(segments[2])
                 && "$ref".equals(segments[3])) {
             return "POST".equals(request.method())
-                    ? addMember(segments[1], request)
+                    ? addMember(segments[1], request, tenantId)
                     : methodNotAllowed();
         }
         if (segments.length == 5 && "groups".equals(segments[0]) && "members".equals(segments[2])
                 && "$ref".equals(segments[4])) {
             return "DELETE".equals(request.method())
-                    ? removeMember(segments[1], segments[3])
+                    ? removeMember(segments[1], segments[3], tenantId)
                     : methodNotAllowed();
         }
         return notFound("Unsupported Graph endpoint: " + path);
@@ -149,7 +154,7 @@ public class GraphServiceHandler implements AzureServiceHandler {
 
     // ── Endpoints ────────────────────────────────────────────────────────────────
 
-    private Response listGroups(AzureRequest request) {
+    private Response listGroups(AzureRequest request, String tenantId) {
         Predicate<DirectoryObject> filter;
         try {
             filter = DirectoryFilter.GROUPS.compile(request.queryParams().get("$filter"));
@@ -161,7 +166,6 @@ public class GraphServiceHandler implements AzureServiceHandler {
         if (includeMembers && !"members".equals(expand.trim())) {
             return graphError(400, "Request_BadRequest", "Only $expand=members is supported for groups.");
         }
-        String tenantId = tenantId();
         List<Map<String, Object>> groups = store.list(tenantId, DirectoryEntitySet.GROUPS).stream()
                 .filter(filter)
                 .sorted(Comparator.comparing(DirectoryObject::id))
@@ -213,9 +217,9 @@ public class GraphServiceHandler implements AzureServiceHandler {
 
     /** azurerm calls {@code GET /v1.0/servicePrincipals?$filter=appId eq '{clientId}'} during provider init. */
     /** The principal the directory holds for the appId, so its id is the {@code oid} the token endpoint issues; a fixed id for an unknown app. */
-    private Response servicePrincipals(String filter) {
+    private Response servicePrincipals(String filter, String tenantId) {
         String appId = extractAppId(filter);
-        String id = directory.servicePrincipalByAppId(config.services().entra().defaultTenantId(), appId)
+        String id = directory.servicePrincipalByAppId(tenantId, appId)
                 .map(DirectoryServicePrincipal::id)
                 .orElse("00000000-0000-0000-0000-000000000010");
         Map<String, Object> body = new LinkedHashMap<>();
@@ -234,8 +238,7 @@ public class GraphServiceHandler implements AzureServiceHandler {
     }
 
     /** {@code id} may be the user's object id or userPrincipalName, as real Graph accepts both. */
-    private Response getMemberGroups(String userIdOrUpn, AzureRequest request) {
-        String tenantId = tenantId();
+    private Response getMemberGroups(String userIdOrUpn, AzureRequest request, String tenantId) {
         Optional<DirectoryUser> user = directory.user(tenantId, userIdOrUpn)
                 .or(() -> directory.userByPrincipalName(tenantId, userIdOrUpn));
         if (user.isEmpty()) {
@@ -256,8 +259,7 @@ public class GraphServiceHandler implements AzureServiceHandler {
         return json(body);
     }
 
-    private Response addMember(String groupId, AzureRequest request) {
-        String tenantId = tenantId();
+    private Response addMember(String groupId, AzureRequest request, String tenantId) {
         if (directory.group(tenantId, groupId).isEmpty()) {
             return graphError(404, "Request_ResourceNotFound", "Resource '" + groupId + "' does not exist.");
         }
@@ -270,8 +272,7 @@ public class GraphServiceHandler implements AzureServiceHandler {
         return Response.noContent().build();
     }
 
-    private Response removeMember(String groupId, String memberId) {
-        String tenantId = tenantId();
+    private Response removeMember(String groupId, String memberId, String tenantId) {
         if (directory.group(tenantId, groupId).isEmpty()) {
             return graphError(404, "Request_ResourceNotFound", "Resource '" + groupId + "' does not exist.");
         }
@@ -281,13 +282,11 @@ public class GraphServiceHandler implements AzureServiceHandler {
 
     // ── Helpers ──────────────────────────────────────────────────────────────────
 
-    private GraphGroups groups() {
-        String tenantId = tenantId();
+    private GraphGroups groups(String tenantId) {
         return new GraphGroups(store, mapper, new GraphResponses(mapper), tenantId, graphBase(tenantId));
     }
 
-    private GraphUsers users() {
-        String tenantId = tenantId();
+    private GraphUsers users(String tenantId) {
         return new GraphUsers(store, mapper, new GraphResponses(mapper), tenantId, graphBase(tenantId));
     }
 
@@ -296,9 +295,13 @@ public class GraphServiceHandler implements AzureServiceHandler {
         return azureDirectory.cloudOfTenant(tenantId).endpoints().microsoftGraph() + "/v1.0/";
     }
 
-    /** The directory every Graph request acts in: the default tenant's, until callers carry their own. */
-    private String tenantId() {
-        return tenants.defaultTenant().directoryTenantId();
+    /** The directory a request acts in: that of its token's tenant, resolved as Entra resolves it. */
+    private String tenantId(AzureRequest request) {
+        HttpHeaders headers = request.headers();
+        String tokenTenant = headers == null
+                ? null
+                : TokenTenantHint.of(headers.getHeaderString(HttpHeaders.AUTHORIZATION)).orElse(null);
+        return tenants.resolve(null, tokenTenant).directoryTenantId();
     }
 
     /**

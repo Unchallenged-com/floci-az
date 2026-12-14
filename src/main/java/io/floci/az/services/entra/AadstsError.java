@@ -51,6 +51,10 @@ public enum AadstsError {
                     + "for your app or consider using certificate credentials for added security."),
     MISSING_CLIENT_CREDENTIAL(7000218, "invalid_client", 401,
             "The request body must contain the following parameter: 'client_assertion' or 'client_secret'."),
+    TENANT_NOT_FOUND(90002, "invalid_request", 400,
+            "Tenant '%s' not found. Check to make sure you have the correct tenant ID and are signing into the "
+                    + "correct cloud. Check with your subscription administrator, this may happen if there are no "
+                    + "active subscriptions for the tenant."),
     SERIALISATION_FAILED(50000, "server_error", 500, "serialisation failed");
 
     private final int code;

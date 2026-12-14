@@ -236,9 +236,27 @@ are checked separately only when `validate-user-credentials` is enabled. The see
 (`11111111-...` with `floci-az-dev-secret`) is registered, so it keeps working. Secrets are stored as salted
 PBKDF2-HMAC-SHA256 hashes, never in plaintext.
 
-Tenants: `common`, `organizations` and `consumers` act in the default tenant. Any other tenant id
-is accepted as it is and served from the default tenant's directory, so the dev app authenticates
-under it too.
+## Tenants
+
+Each tenant the emulator holds has its own directory: the default tenant (`default-tenant-id`) and
+those configured under [`tenants`](arm.md#configuration), matched case-insensitively and issued
+under the id they are configured with. `common`, `organizations` and `consumers` act in the default
+tenant. A token's `oid`, the users a password or authorization-code grant signs in, and the
+applications a client is checked against come from the directory of the tenant in the path, and
+[Microsoft Graph](graph.md) reads the directory of the token's `tid`, so both agree. The dev app,
+user and group live in the default tenant's directory only: seed a configured tenant's own (the
+[startup seed file](#startup-directory-seed-file)'s `tenantId`).
+
+Any other tenant id is accepted as it is and served from the default tenant's directory, so the dev
+app authenticates under it too. With `parity-overrides.strict-tenants` (on from `parity: strict`), the
+token endpoint refuses it instead, as Entra refuses a tenant it does not find
+([AADSTS90002](https://learn.microsoft.com/en-us/entra/identity-platform/reference-error-codes)):
+
+| Request | Response |
+|---|---|
+| `POST /{tenant}/oauth2/v2.0/token` or `/oauth2/token` for a tenant the emulator does not hold | `400` `invalid_request`, `AADSTS90002: Tenant '{tenant}' not found. Check to make sure you have the correct tenant ID and are signing into the correct cloud. Check with your subscription administrator, this may happen if there are no active subscriptions for the tenant.` |
+
+The authorize, discovery and keys endpoints keep answering for such a tenant.
 
 ## User credential validation
 
@@ -248,8 +266,8 @@ directory. This is independent of client credential validation; enable both to c
 
 Strict password grants require nonblank `username`, `password` and `client_id` values. The client
 id may come from HTTP Basic. The username is matched case-insensitively within the resolved
-directory. With the built-in tenant resolver, use the configured default tenant or one of its
-aliases; arbitrary tenant ids cannot borrow the default directory's passwords.
+directory: that of the default tenant (or one of its aliases) or of a configured tenant
+([Tenants](#tenants)); arbitrary tenant ids cannot borrow the default directory's passwords.
 
 | Request | Response |
 |---|---|
@@ -371,8 +389,9 @@ Users optionally accept boolean `accountEnabled` (default true) and `passwordPro
 optional fields are a nonblank `password` and the booleans `forceChangePasswordNextSignIn` and
 `forceChangePasswordNextSignInWithMfa` (both default false). Omit the profile for browser-only users.
 The top-level `tenantId` defaults to `default-tenant-id`. Memberships must reference users or
-groups in that tenant, either already present or included in the file. Configure the tenant
-resolver appropriately when seeding a directory other than the default.
+groups in that tenant, either already present or included in the file. To seed a directory other
+than the default, configure its tenant under [`tenants`](arm.md#configuration): only then do Entra
+and Graph serve it ([Tenants](#tenants)).
 
 The whole file is parsed and validated before configured objects are written. Duplicate ids,
 alternate-key conflicts, unknown fields and unresolved members fail startup. No file is read

@@ -290,6 +290,7 @@ public class BannerLogger {
         overrides.put("strict-names", config.strictNames());
         overrides.put("strict-tokens", config.strictTokens());
         overrides.put("tenant-scoping", config.tenantScoping());
+        overrides.put("strict-tenants", config.strictTenants());
         overrides.put("strict-search-keys", config.strictSearchKeys());
         overrides.put("strict-storage-keys", config.strictStorageKeys());
         overrides.put("strict-diagnostic-settings", config.strictDiagnosticSettings());
@@ -306,6 +307,7 @@ public class BannerLogger {
                 Map.entry("strict-names", level.includes(ParityLevel.STRICT)),
                 Map.entry("strict-tokens", level.includes(ParityLevel.STRICT)),
                 Map.entry("tenant-scoping", level.includes(ParityLevel.AZURE)),
+                Map.entry("strict-tenants", level.includes(ParityLevel.STRICT)),
                 Map.entry("strict-search-keys", level.includes(ParityLevel.STRICT)),
                 Map.entry("strict-storage-keys", level.includes(ParityLevel.STRICT)),
                 Map.entry("strict-diagnostic-settings", level.includes(ParityLevel.STRICT)),

@@ -27,6 +27,7 @@ floci-az:
   #   strict-resource-groups: true # default: on from strict
   #   strict-storage-keys: true    # default: on from strict
   #   strict-storage-access: true  # default: on from strict
+  #   strict-tenants: true         # default: on from strict
 
   # Cloud of the default tenant: AzureCloud | AzureUSGovernment | AzureChinaCloud
   cloud:

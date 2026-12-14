@@ -20,7 +20,8 @@ import java.util.TreeMap;
  * Resolves what every grant shares (tenant, client, issuer, lifetime), authenticates the client
  * through {@link ClientAuthenticator} and dispatches on {@code grant_type} to the registered
  * {@link GrantHandler}s; any other grant type is answered with
- * {@link AadstsError#UNSUPPORTED_GRANT_TYPE}.
+ * {@link AadstsError#UNSUPPORTED_GRANT_TYPE}. Under {@code parity-overrides.strict-tenants}, a tenant the
+ * emulator does not hold is refused first, with {@link AadstsError#TENANT_NOT_FOUND}.
  */
 @ApplicationScoped
 public class TokenEndpoint implements EntraEndpoint {
@@ -87,6 +88,9 @@ public class TokenEndpoint implements EntraEndpoint {
 
     @Override
     public Response handle(EntraRequest request) {
+        if (!request.tenant().known() && config.strictTenants()) {
+            return responses.error(AadstsError.TENANT_NOT_FOUND, request.tenantSegment());
+        }
         Map<String, String> form = FormBody.parse(request.request().bodyStream());
         String grantType = form.getOrDefault("grant_type", "");
         GrantHandler grant = grants.get(grantType);

@@ -188,6 +188,16 @@ public interface EmulatorConfig {
     }
 
     /**
+     * Whether Entra's token endpoint refuses a tenant the emulator does not hold (neither the default tenant, one
+     * of its aliases, nor a configured tenant) with {@code 400 invalid_request} {@code AADSTS90002}, Entra's
+     * answer, instead of issuing the token from the default tenant's directory. On from {@code parity: strict};
+     * {@code parity-overrides.strict-tenants} overrides it either way.
+     */
+    default boolean strictTenants() {
+        return parityOverrides().strictTenants().orElse(parity().includes(ParityLevel.STRICT));
+    }
+
+    /**
      * Whether the data plane of a search service checks its caller: the service must exist, and an {@code api-key}
      * must be one of its admin keys. On from {@code parity: strict};
      * {@code parity-overrides.strict-search-keys} overrides it either way.
@@ -265,6 +275,9 @@ public interface EmulatorConfig {
 
         /** Default: on from {@code parity: azure}. Read through {@link EmulatorConfig#tenantScoping()}. */
         Optional<Boolean> tenantScoping();
+
+        /** Default: on from {@code parity: strict}. Read through {@link EmulatorConfig#strictTenants()}. */
+        Optional<Boolean> strictTenants();
 
         /** Default: on from {@code parity: strict}. Read through {@link EmulatorConfig#strictSearchKeys()}. */
         Optional<Boolean> strictSearchKeys();
