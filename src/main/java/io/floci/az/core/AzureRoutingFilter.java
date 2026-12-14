@@ -10,6 +10,7 @@ import io.smallrye.mutiny.Uni;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.net.HostAndPort;
+import io.vertx.core.net.SocketAddress;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -266,8 +267,8 @@ public class AzureRoutingFilter {
             h = authority;
         }
         final String capturedHost = h;
-        String remoteAddress = serverRequest.remoteAddress() == null
-                ? null : serverRequest.remoteAddress().hostAddress();
+        SocketAddress client = ClientAddress.of(serverRequest);
+        String remoteAddress = client == null ? null : ClientAddress.host(client);
 
         // Unordered: an ordered executeBlocking runs one task at a time per event-loop context, so requests
         // sharing an event loop queued behind each other, and a request that calls back into floci-az (a

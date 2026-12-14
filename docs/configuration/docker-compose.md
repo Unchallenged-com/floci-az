@@ -227,8 +227,13 @@ the proxies they name only:
 
 - Quarkus takes the first address of `X-Forwarded-For`: the proxy must set the header to the address its own
   connection came from, replacing any the client sent (nginx's `proxy_set_header X-Forwarded-For $remote_addr`).
-- With `FLOCI_AZ_TLS_ENABLED`, every connection reaches Quarkus from floci-az's own TLS proxy on `127.0.0.1`:
-  trusting `127.0.0.1` would trust every client's header.
+- With `FLOCI_AZ_TLS_ENABLED`, every connection reaches Quarkus from floci-az's own TLS proxy on `127.0.0.1`, which
+  records the client it accepted for each connection: the caller's address is that client's, not loopback. Quarkus
+  checks the forwarding headers against the loopback address it sees, so list the loopback addresses too
+  (`127.0.0.1,[::1],10.0.0.5`). The address Quarkus takes from the headers is then the caller's only when the TLS
+  proxy's client is one that `trusted-proxies` names, by address, address and port, or CIDR range (a host name names
+  none of them); any other client keeps its own address, whatever header it sends. Without `trusted-proxies`, Quarkus
+  trusts every proxy, and every client's header counts.
 
 ---
 

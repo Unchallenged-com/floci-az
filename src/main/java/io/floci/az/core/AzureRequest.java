@@ -22,7 +22,7 @@ public record AzureRequest(
     AuthContext authContext,
     boolean secure,          // true when the request arrived over HTTPS
     String host,             // host captured before async/blocking dispatch; may be null for direct/internal requests
-    String remoteAddress,    // transport peer address; forwarded headers count only from a proxy Quarkus trusts
+    String remoteAddress,    // the caller, as ClientAddress resolves it: the peer, the TLS proxy's client, or a trusted proxy's
     String rawPath,          // original encoded request path, without a leading slash
     String rawQuery,         // original encoded query string, without the leading "?"; null when absent
     String authority,        // host[:port] the client addressed (HTTP/1.1 Host, HTTP/2 :authority); null when unknown
