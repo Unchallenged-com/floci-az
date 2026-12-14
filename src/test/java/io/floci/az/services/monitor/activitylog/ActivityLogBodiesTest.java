@@ -109,6 +109,28 @@ class ActivityLogBodiesTest {
                 .body("value[1].properties", not(hasKey("requestbody")));
     }
 
+    @Test
+    void aRoleAssignmentWriteCarriesItsRequestBodyButNoResponseBody() {
+        given().contentType("application/json").body("{\"location\": \"eastus\"}")
+                .when().put(RG_SCOPE + "?api-version=2021-04-01").then().statusCode(isOneOf(200, 201));
+        String roleDefinitionId = SUB_SCOPE
+                + "/providers/Microsoft.Authorization/roleDefinitions/acdd72a7-3385-48ef-bd42-f606fba81ae7";
+        given().header("x-ms-correlation-request-id", "corr-bodies-role")
+                .contentType("application/json")
+                .body("{\"properties\": {\"roleDefinitionId\": \"" + roleDefinitionId
+                        + "\", \"principalId\": \"233c0342-4683-48b2-85af-9ed9fc76277e\"}}")
+                .when().put(RG_SCOPE + "/providers/Microsoft.Authorization/roleAssignments/"
+                        + "88888888-0000-0000-0000-000000000001?api-version=2022-04-01")
+                .then().statusCode(201);
+
+        list("corr-bodies-role")
+                .body("value", hasSize(2))
+                .body("value[1].properties.requestbody", equalTo("{\"properties\":{\"roleDefinitionId\":\""
+                        + roleDefinitionId + "\",\"principalId\":\"233c0342-4683-48b2-85af-9ed9fc76277e\"}}"))
+                .body("value[0].status.value", equalTo("Succeeded"))
+                .body("value[0].properties", not(hasKey("responseBody")));
+    }
+
     private ValidatableResponse list(String correlationId) {
         return given().when()
                 .get(LOGS + "&$filter=eventTimestamp ge '" + since + "' and correlationId eq '" + correlationId + "'")

@@ -588,9 +588,10 @@ public interface EmulatorConfig {
         boolean enabled();
 
         /**
-         * The most entries kept, the oldest dropped beyond it; unset, the log is bounded by {@link #retentionDays()}
-         * alone, as Azure's is. {@code 0} keeps none.
+         * The most entries kept, the oldest dropped beyond it; {@code 0} keeps none. Set empty, the log is bounded
+         * by {@link #retentionDays()} alone, as Azure's is.
          */
+        @WithDefault("10000")
         Optional<Integer> capacity();
 
         /** Days an entry is kept, as Azure keeps the Activity Log for 90 days. */

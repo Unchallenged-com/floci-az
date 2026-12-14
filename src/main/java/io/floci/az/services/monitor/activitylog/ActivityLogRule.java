@@ -30,7 +30,8 @@ import java.util.UUID;
  * refuses is logged as {@code Failed} at {@code Error} level with that rule's error. A PUT or PATCH logs the body it
  * was sent as {@code properties.requestbody} on its {@code BeginRequest} entry and, when it succeeds, the body it
  * answered as {@code properties.responseBody} on its {@code EndRequest} entry, both as compact JSON text, as Resource
- * Manager records a write's bodies.
+ * Manager records a write's bodies; a {@code Microsoft.Authorization} write logs no response body, as Azure's recorded
+ * role assignment write shows.
  */
 @ApplicationScoped
 public class ActivityLogRule implements ArmRequestRule {
@@ -116,8 +117,10 @@ public class ActivityLogRule implements ArmRequestRule {
                 && body.get("error") instanceof Map<?, ?> error) {
             properties.put("statusMessage", ActivityLog.json(Map.of("error", error)));
         }
-        // A write's answer only: an action's can hold secrets (listKeys), and Azure's recorded delete entries carry none.
-        String responseBody = succeeded && isWrite(call) ? responseBody(response) : null;
+        // A write's answer only: an action's can hold secrets (listKeys), and Azure's recorded delete entries carry none,
+        // nor does its recorded role assignment write.
+        String responseBody = succeeded && isWrite(call)
+            && !"Microsoft.Authorization".equalsIgnoreCase(facts.resourceProviderName()) ? responseBody(response) : null;
         if (responseBody != null) {
             properties.put("responseBody", responseBody);
         }
