@@ -2,6 +2,7 @@ package io.floci.az.services.entra;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.FormBody;
+import io.floci.az.core.directory.AzureDirectory;
 import io.floci.az.services.entra.DirectoryReader.DirectoryApplication;
 import io.floci.az.services.entra.DirectoryReader.DirectoryServicePrincipal;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -43,12 +44,14 @@ public class TokenEndpoint implements EntraEndpoint {
     private final EntraResponses responses;
     private final ClientAuthenticator authenticator;
     private final Map<String, GrantHandler> grants;
+    private final AzureDirectory tenants;
 
     @Inject
     public TokenEndpoint(EmulatorConfig config, DirectoryReader directory, IssuerFactory issuers,
                          EntraResponses responses, ClientAuthenticator authenticator,
-                         Instance<GrantHandler> grantHandlers) {
+                         Instance<GrantHandler> grantHandlers, AzureDirectory tenants) {
         this.config = config;
+        this.tenants = tenants;
         this.directory = directory;
         this.issuers = issuers;
         this.responses = responses;
@@ -125,6 +128,7 @@ public class TokenEndpoint implements EntraEndpoint {
         return new TokenRequest(form, request.tenantId(), directoryTenantId, request.baseUrl(), v2, clientId, appId,
                 clientObjectId, issuers.issuer(request.baseUrl(), request.tenantId(), v2), scope,
                 config.services().entra().tokenLifetimeSeconds(),
-                credentials.clientSecret() != null || credentials.assertion());
+                credentials.clientSecret() != null || credentials.assertion(),
+                tenants.cloudOfTenant(request.tenantId()).endpoints().microsoftGraph());
     }
 }

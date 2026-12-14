@@ -32,7 +32,7 @@ class PasswordGrantIntegrationTest {
     private static final String TENANT = "00000000-0000-0000-0000-000000000002";
     private static final String TOKEN = "/" + TENANT + "/oauth2/v2.0/token";
     private static final String PASSWORD = "isolated-ROPC-test-password";
-    private static final String SCOPE = "openid profile email api://resource/read";
+    private static final String SCOPE = "openid profile email User.Read";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Inject GraphDirectoryStore directory;

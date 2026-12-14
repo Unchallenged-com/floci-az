@@ -17,14 +17,24 @@ import java.util.Map;
  * @param scope           {@code scope}, or the v1 {@code resource} when no scope was sent
  * @param lifetimeSeconds the access token lifetime
  * @param clientCredentialPresent whether the form or Basic header supplied a secret or assertion
+ * @param graphResource   Microsoft Graph's resource in the tenant's cloud, which a scope naming no resource is for
  */
 public record TokenRequest(Map<String, String> form, String tenantId, String directoryTenantId, String baseUrl,
                            boolean v2,
                            String clientId, String appId, String clientObjectId, String issuer,
-                           String scope, long lifetimeSeconds, boolean clientCredentialPresent) {
+                           String scope, long lifetimeSeconds, boolean clientCredentialPresent,
+                           String graphResource) {
 
     /** The {@code ver} claim: {@code "2.0"} or {@code "1.0"}. */
     public String tokenVersion() {
         return v2 ? "2.0" : "1.0";
+    }
+
+    /**
+     * The {@code aud} of a delegated access token for {@code requestedScope}: the resource it names, which is the
+     * {@code resource} itself on the v1.0 endpoint.
+     */
+    public String delegatedAudience(String requestedScope) {
+        return v2 ? Scopes.resource(requestedScope, graphResource) : Scopes.firstScope(requestedScope, baseUrl);
     }
 }

@@ -123,7 +123,7 @@ public class UserInfoEndpoint implements EntraEndpoint {
             CloudProfile cloud = request.request().scope() == null
                     ? CloudCatalog.forNameOrPublic(CloudCatalog.PUBLIC_CLOUD) : request.request().scope().cloud();
             boolean graphAudience = GRAPH_APP_ID.equals(audience) || cloud.endpoints().microsoftGraph().equals(audience);
-            // Existing local v2 delegated tokens name their client as audience. Also accept Graph's audiences.
+            // v2 delegated tokens issued before they named their resource carry their client as audience.
             if (tid.isBlank() || client.isBlank() || (!client.equals(audience) && !graphAudience)) {
                 return null;
             }

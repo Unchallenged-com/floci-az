@@ -31,6 +31,28 @@ final class Scopes {
         return first;
     }
 
+    /**
+     * The resource a v2.0 delegated request is for: its first scope that is not an OIDC one, without the permission
+     * after its last slash ({@code https://management.core.windows.net//.default} is for
+     * {@code https://management.core.windows.net/}). Learn's scopes reference: "if the resource identifier is omitted
+     * in the scope parameter, the resource is assumed to be Microsoft Graph", so a bare permission, or OIDC scopes
+     * alone, are for {@code graph}.
+     */
+    static String resource(String scope, String graph) {
+        for (String value : values(scope)) {
+            if (OIDC_RESERVED.contains(value)) {
+                continue;
+            }
+            int slash = value.lastIndexOf('/');
+            int scheme = value.indexOf("://");
+            if (slash < 0) {
+                return graph;
+            }
+            return scheme >= 0 && slash <= scheme + 2 ? value : value.substring(0, slash);
+        }
+        return graph;
+    }
+
     /** Delegated access tokens retain OIDC consent so UserInfo can enforce it. */
     static String delegatedScopes(String scope) {
         if (scope == null || scope.isBlank()) {

@@ -123,7 +123,11 @@ curl -s http://localhost:4577/00000000-0000-0000-0000-000000000002/oauth2/v2.0/t
   -d code_verifier=<the PKCE verifier for the challenge you sent>
 ```
 
-The response carries an `access_token`, plus an `id_token` when `openid` was requested. The ID token's `aud` is always the client
+The response carries an `access_token`, plus an `id_token` when `openid` was requested. The access token's `aud` is the
+resource of the first scope that is not an OIDC one, the scope without its permission
+(`https://management.core.windows.net//.default` gives `https://management.core.windows.net/`), or Microsoft Graph's
+endpoint in the tenant's cloud when no scope names a resource (`User.Read`, or OIDC scopes alone); the password and
+refresh token grants do the same. The ID token's `aud` is always the client
 id (per OIDC, regardless of v1.0/v2.0), and it echoes the `nonce` from the `/authorize` request:
 MSAL rejects an ID token whose nonce doesn't match. PKCE verification (`S256` or `plain`) is
 skipped when `/authorize` was called without a `code_challenge`: `client_id` is still required and
@@ -324,7 +328,7 @@ ID token and is not returned by UserInfo.
 
 The local authorization-code access token retains these OIDC scopes in `scp`; token response
 scope formatting is unchanged. UserInfo accepts the request cloud's Graph endpoint audience,
-Graph's application ID and the client audience used by existing local v2 delegated tokens.
+Graph's application ID and, for v2 delegated tokens issued before they named their resource, the client.
 App-only tokens and tokens for other API audiences are
 rejected. This endpoint serves directory-backed code-flow users; synthetic password-grant
 identities are not directory provisioning. Invalid tokens return a Bearer 401, and missing
