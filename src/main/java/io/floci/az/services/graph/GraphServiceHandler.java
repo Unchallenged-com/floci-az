@@ -63,13 +63,15 @@ public class GraphServiceHandler implements AzureServiceHandler {
     private final DirectoryReader directory;
     private final TenantResolver tenants;
     private final AzureDirectory azureDirectory;
+    private final GraphTokenGate tokenGate;
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final SecureRandom random = new SecureRandom();
 
     @Inject
     public GraphServiceHandler(EmulatorConfig config, GraphDirectoryStore store, DirectoryReader directory,
-                               TenantResolver tenants, AzureDirectory azureDirectory) {
+                               TenantResolver tenants, AzureDirectory azureDirectory, GraphTokenGate tokenGate) {
         this.config = config;
+        this.tokenGate = tokenGate;
         this.store = store;
         this.directory = directory;
         this.tenants = tenants;
@@ -87,6 +89,10 @@ public class GraphServiceHandler implements AzureServiceHandler {
     public Response handle(AzureRequest request) {
         String path = stripSlashes(request.resourcePath());
         LOG.infof("GraphService: %s %s", request.method(), path);
+        Optional<Response> refused = tokenGate.refusal(request);
+        if (refused.isPresent()) {
+            return refused.get();
+        }
 
         if (!path.startsWith("v1.0/")) {
             return notFound("Unsupported Graph endpoint: " + path);

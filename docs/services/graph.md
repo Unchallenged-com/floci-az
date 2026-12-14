@@ -164,6 +164,18 @@ floci-az:
 |---|---|---|
 | `enabled` | `FLOCI_AZ_SERVICES_GRAPH_ENABLED` | `true` |
 
+### Authentication
+
+By default every request is served, with any `Authorization` header or none. Under
+`parity-overrides.strict-tokens` (on from `parity: strict` or `entra.validate-tokens`), a request must carry a Bearer
+token this emulator's Entra issued, checked as [ARM checks one](arm.md#token-verification) (signature, lifetime,
+issuer), whose audience is Microsoft Graph: the Graph endpoint of the directory's cloud
+(`https://graph.microsoft.com`), Graph's application id `00000003-0000-0000-c000-000000000000`, or the emulator's own
+base URL, which its cloud metadata advertises as `microsoftGraphResourceId` (not when the request names a real Azure
+or Microsoft host), each with or without a trailing slash. Otherwise the request answers `401` with Graph's error
+object and the code `InvalidAuthenticationToken`. Without a token the message is "Access token is empty.", as in the
+Graph SDKs' fixtures; the other messages are floci-az's. No permission (`scp` or `roles`) is checked.
+
 ### Applications and client secrets
 
 ```bash

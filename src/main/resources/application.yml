@@ -381,7 +381,7 @@ floci-az:
       default-tenant-id: "00000000-0000-0000-0000-000000000002"
       # issuer:                     # optional override; default derived from request base URL as {baseUrl}/{tenant}/v2.0
       token-lifetime-seconds: 3599
-      validate-tokens: false        # FLOCI_AZ_SERVICES_ENTRA_VALIDATE_TOKENS: true = turn on parity-overrides.strict-tokens (ARM requests only)
+      validate-tokens: false        # FLOCI_AZ_SERVICES_ENTRA_VALIDATE_TOKENS: true = turn on parity-overrides.strict-tokens (ARM and Graph requests)
       validate-client-credentials: false   # FLOCI_AZ_SERVICES_ENTRA_VALIDATE_CLIENT_CREDENTIALS: true = unknown client_id and wrong secrets are rejected (AADSTS700016, AADSTS7000215)
       validate-user-credentials: false     # FLOCI_AZ_SERVICES_ENTRA_VALIDATE_USER_CREDENTIALS: true = validate directory passwords and account status
       # signing-key-path:           # optional; default {storage.persistent-path}/entra
