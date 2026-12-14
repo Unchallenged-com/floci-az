@@ -95,7 +95,7 @@ public class RouteDispatcher {
         AzureRequest request = new AzureRequest(ctx.method(), serviceType, serviceType, ctx.path(),
             ctx.headers(), ctx.body(), singleValueQueryParams(ctx),
             Map.of(), null, ctx.secure(), ctx.host(), ctx.remoteAddress(), ctx.rawPath(), ctx.rawQuery(),
-            ctx.authority()).withScope(ctx.scope());
+            ctx.authority()).withScope(ctx.scope()).withRemotePort(ctx.remotePort());
         LOG.infof("Dispatching %s request to %s: %s %s", label,
             handler.get().getClass().getSimpleName(), ctx.method(), ctx.path());
         return new Handled(handler.get().handle(request));
@@ -113,7 +113,7 @@ public class RouteDispatcher {
         AzureRequest request = new AzureRequest(ctx.method(), account, serviceType, path, ctx.headers(),
             ctx.body(), queryParams, queryParamsMulti, null, ctx.secure(),
             ctx.host(), ctx.remoteAddress(), ctx.rawPath(), ctx.rawQuery(),
-            ctx.authority()).withScope(ctx.scope());
+            ctx.authority()).withScope(ctx.scope()).withRemotePort(ctx.remotePort());
         return request.withAuthContext(authPipeline.resolve(request));
     }
 

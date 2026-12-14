@@ -1,6 +1,7 @@
 package io.floci.az.services.blob;
 
 import io.floci.az.core.JacksonConfig;
+import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import io.restassured.specification.RequestSpecification;
@@ -10,6 +11,10 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
+import java.net.Socket;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -34,6 +39,9 @@ class BlobResourceLogsTest {
             + "/blobServices/default";
     private static final String WORKSPACE = RG + "/providers/Microsoft.OperationalInsights/workspaces/ws-blob";
     private static final String DIAG = "/providers/Microsoft.Insights/diagnosticSettings/";
+
+    @TestHTTPResource
+    URI endpoint;
 
     private String customerId;
 
@@ -202,5 +210,25 @@ class BlobResourceLogsTest {
         assertTrue(rows.stream().noneMatch(r -> String.valueOf(r.get("ObjectKey")).startsWith("/" + ACCOUNT + "/insights-logs-")),
                 "nothing in the insights-logs- containers is logged");
         assertEquals(7, rows.size(), "the seven client requests, logged once each: " + rows);
+    }
+
+    /**
+     * {@code callerIpAddress} is "the IP address of the requester, including the port number", for example
+     * {@code 192.100.0.102:4362} (Blob storage monitoring reference).
+     */
+    @Test
+    void theCallerAddressCarriesTheRequestersPort() throws IOException {
+        setting("{\"properties\": {\"workspaceId\": \"" + WORKSPACE
+                + "\", \"logs\": [{\"categoryGroup\": \"allLogs\", \"enabled\": true}]}}");
+        int port;
+        try (Socket client = new Socket("127.0.0.1", endpoint.getPort())) {
+            port = client.getLocalPort();
+            client.getOutputStream().write(("GET /" + ACCOUNT + "/docs/absent.txt HTTP/1.1\r\nHost: localhost\r\n"
+                    + "x-ms-client-request-id: c-port\r\nConnection: close\r\n\r\n")
+                    .getBytes(StandardCharsets.US_ASCII));
+            client.getInputStream().readAllBytes();
+        }
+
+        assertEquals("127.0.0.1:" + port, only("c-port").get("CallerIpAddress"));
     }
 }

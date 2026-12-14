@@ -268,6 +268,7 @@ public class AzureRoutingFilter {
         final String capturedHost = h;
         String remoteAddress = serverRequest.remoteAddress() == null
                 ? null : serverRequest.remoteAddress().hostAddress();
+        int remotePort = serverRequest.remoteAddress() == null ? 0 : serverRequest.remoteAddress().port();
 
         // Unordered: an ordered executeBlocking runs one task at a time per event-loop context, so requests
         // sharing an event loop queued behind each other, and a request that calls back into floci-az (a
@@ -275,14 +276,14 @@ public class AzureRoutingFilter {
         return Uni.createFrom().completionStage(
             vertx.executeBlocking(() -> doFilter(
                     requestContext, path0, rawPath0, rawQuery0, headers, capturedHost, remoteAddress,
-                    authority), false)
+                    remotePort, authority), false)
                  .toCompletionStage()
         );
     }
 
     private Response doFilter(ContainerRequestContext requestContext, String decodedPath, String rawPath,
                               String rawQuery, HttpHeaders headers, String capturedHost,
-                              String remoteAddress, String authority) {
+                              String remoteAddress, int remotePort, String authority) {
         // Never trust a client-supplied account-suffix header: only dispatchByAccountSuffix may set it.
         // Header names are case-insensitive on the wire, so match keys case-insensitively.
         for (String header : new ArrayList<>(requestContext.getHeaders().keySet())) {
@@ -302,7 +303,7 @@ public class AzureRoutingFilter {
         String host = hostWithoutPort(capturedHost);
         ScopeContext scope = scopeResolver.resolve(path, host, headers.getHeaderString(HttpHeaders.AUTHORIZATION));
         RoutingContext ctx = RoutingContext.of(requestContext, path, encodedPath, rawQuery, headers, host,
-            remoteAddress, authority, scope);
+            remoteAddress, remotePort, authority, scope);
 
         for (Function<RoutingContext, RouteOutcome> stage : stages) {
             RouteOutcome outcome = stage.apply(ctx);

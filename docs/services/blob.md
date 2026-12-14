@@ -440,8 +440,9 @@ or the `audit` or `allLogs` group; see [Resource logs](monitor.md#resource-logs)
   leases, ...). Operations are named as the Storage logged operations reference names them.
 - **Record**: `time`, `resourceId` (the account's `.../blobServices/default`, in its case), `category`,
   `operationName`, `operationVersion` (the `x-ms-version` header), `schemaVersion` `1.0`, `statusCode` and
-  `durationMs` as numbers, `statusText` (`Success`, or the error code such as `BlobNotFound`), `callerIpAddress`,
-  `correlationId` (the `x-ms-request-id` the service answered with), `identity` (`type`: `AccountKey`, `SAS`,
+  `durationMs` as numbers, `statusText` (`Success`, or the error code such as `BlobNotFound`), `callerIpAddress`
+  ("the IP address of the requester, including the port number", `192.100.0.102:4362`; an IPv6 requester's address
+  alone, as no reference or record shows that form), `correlationId` (the `x-ms-request-id` the service answered with), `identity` (`type`: `AccountKey`, `SAS`,
   `DelegationSAS`, `OAuth` or `Anonymous`; for OAuth, `tokenHash`, the SHA-256 of the token in uppercase hex, and the
   token's `requester`), `location`, `properties`
   (`accountName`, `userAgentHeader`, `referrerHeader`, `clientRequestId`, `etag`, `serviceType` `blob`, `objectKey`,

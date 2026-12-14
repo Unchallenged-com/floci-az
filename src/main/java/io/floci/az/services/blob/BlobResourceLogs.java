@@ -104,7 +104,7 @@ public class BlobResourceLogs {
         record.put("statusText", statusText);
         record.put("durationMs", durationMs);
         if (req.remoteAddress() != null) {
-            record.put("callerIpAddress", req.remoteAddress());
+            record.put("callerIpAddress", callerIpAddress(req.remoteAddress(), req.remotePort()));
         }
         String requestId = response.getHeaderString("x-ms-request-id");
         record.put("correlationId", requestId == null ? UUID.randomUUID().toString() : requestId);
@@ -240,6 +240,14 @@ public class BlobResourceLogs {
             return "StorageRead";
         }
         return "StorageWrite";
+    }
+
+    /**
+     * "The IP address of the requester, including the port number", for example {@code 192.100.0.102:4362}. Neither
+     * the reference nor an exported record shows an IPv6 requester, so one is written without its port.
+     */
+    static String callerIpAddress(String address, int port) {
+        return port > 0 && address.indexOf(':') < 0 ? address + ":" + port : address;
     }
 
     /** {@code identity.type}: how the request authenticated, as exported records name it. */

@@ -268,7 +268,7 @@ public class ArmRouter {
         return new RoutingContext(method.toUpperCase(Locale.ROOT), relative, relative, rawQuery,
             requestHeaders, requestHeaders.map(), queryParameters,
             body == null ? InputStream.nullInputStream() : new ByteArrayInputStream(body), origin.host(), origin.secure(),
-            origin.remoteAddress(), authority, scopeResolver.resolve(relative, origin.host(), authorization(origin)));
+            origin.remoteAddress(), origin.remotePort(), authority, scopeResolver.resolve(relative, origin.host(), authorization(origin)));
     }
 
     /** The caller's {@code Authorization} header, so an internal request is scoped to the same caller. */

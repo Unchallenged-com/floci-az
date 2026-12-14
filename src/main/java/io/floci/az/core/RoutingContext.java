@@ -20,6 +20,7 @@ import java.io.InputStream;
  *                        ({@code x-floci-account-suffix})
  * @param queryParameters the decoded query parameters, repeated ones kept
  * @param body            the request body
+ * @param remotePort      the port of the caller {@code remoteAddress} names; 0 when unknown
  */
 record RoutingContext(
     String method,
@@ -33,18 +34,19 @@ record RoutingContext(
     String host,
     boolean secure,
     String remoteAddress,
+    int remotePort,
     String authority,
     ScopeContext scope
 ) {
 
     /** The context of a request that arrived over the transport. */
     static RoutingContext of(ContainerRequestContext requestContext, String path, String rawPath, String rawQuery,
-                             HttpHeaders headers, String host, String remoteAddress, String authority,
-                             ScopeContext scope) {
+                             HttpHeaders headers, String host, String remoteAddress, int remotePort,
+                             String authority, ScopeContext scope) {
         return new RoutingContext(requestContext.getMethod(), path, rawPath, rawQuery, headers,
             requestContext.getHeaders(), requestContext.getUriInfo().getQueryParameters(),
             requestContext.getEntityStream(), host, requestContext.getSecurityContext().isSecure(), remoteAddress,
-            authority, scope);
+            remotePort, authority, scope);
     }
 
     /** First path segment ({@code ""} for a root request). */
