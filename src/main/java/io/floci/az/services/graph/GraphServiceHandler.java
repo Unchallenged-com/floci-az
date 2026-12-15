@@ -126,30 +126,30 @@ public class GraphServiceHandler implements AzureServiceHandler {
                     : methodNotAllowed();
         }
         if ("me".equals(segments[0])) {
-            return me(request, segments);
+            return me(request, segments, tenantId);
         }
         if (segments.length == 1 && "users".equals(segments[0])) {
             return switch (request.method()) {
                 case "GET" -> users(tenantId).list(request);
-                case "POST" -> users().create(request);
+                case "POST" -> users(tenantId).create(request);
                 default -> methodNotAllowed();
             };
         }
         if (segments.length == 2 && "users".equals(segments[0])) {
             return switch (request.method()) {
-                case "GET" -> users().get(segments[1], request);
-                case "PATCH" -> users().patch(segments[1], request);
+                case "GET" -> users(tenantId).get(segments[1], request);
+                case "PATCH" -> users(tenantId).patch(segments[1], request);
                 case "DELETE" -> users(tenantId).delete(segments[1]);
                 default -> methodNotAllowed();
             };
         }
         if (segments.length == 3 && "users".equals(segments[0]) && "revokeSignInSessions".equals(segments[2])) {
             return "POST".equals(request.method())
-                    ? users().revokeSignInSessions(segments[1])
+                    ? users(tenantId).revokeSignInSessions(segments[1])
                     : methodNotAllowed();
         }
-        Response servicePrincipal = new GraphServicePrincipals(store, mapper, new GraphResponses(mapper), tenantId(),
-                graphBase(tenantId())).handle(request, segments);
+        Response servicePrincipal = new GraphServicePrincipals(store, mapper, new GraphResponses(mapper), tenantId,
+                graphBase(tenantId)).handle(request, segments);
         if (servicePrincipal != null) {
             return servicePrincipal;
         }
@@ -185,7 +185,7 @@ public class GraphServiceHandler implements AzureServiceHandler {
      * {@code users/{id}} answers it. {@code /me} needs a delegated token: one for an application is refused as Graph
      * refuses it, and a request without a token as Graph answers an empty one.
      */
-    private Response me(AzureRequest request, String[] segments) {
+    private Response me(AzureRequest request, String[] segments, String tenantId) {
         boolean read = segments.length == 1;
         if (!read && (segments.length > 2 || !"revokeSignInSessions".equals(segments[1]))) {
             return notFound("Unsupported Graph endpoint: v1.0/" + String.join("/", segments));
@@ -201,7 +201,9 @@ public class GraphServiceHandler implements AzureServiceHandler {
         if (!"user".equalsIgnoreCase(claims.idtyp()) || claims.oid() == null) {
             return responses.error(400, "BadRequest", "/me request is only valid with delegated authentication flow.");
         }
-        return read ? users().get(claims.oid(), request) : users().revokeSignInSessions(claims.oid());
+        return read
+                ? users(tenantId).get(claims.oid(), request)
+                : users(tenantId).revokeSignInSessions(claims.oid());
     }
 
     private Response listGroups(AzureRequest request, String tenantId) {
@@ -340,18 +342,9 @@ public class GraphServiceHandler implements AzureServiceHandler {
         return new GraphUsers(store, mapper, new GraphResponses(mapper), tenantId, graphBase(tenantId));
     }
 
-    private GraphUsers users() {
-        return users(tenantId());
-    }
-
     /** The {@code v1.0} base of the Graph endpoint of the tenant's cloud, as {@link #listGroups} answers it. */
     private String graphBase(String tenantId) {
         return azureDirectory.cloudOfTenant(tenantId).endpoints().microsoftGraph() + "/v1.0/";
-    }
-
-    /** The directory every Graph request acts in: the default tenant's, until callers carry their own. */
-    private String tenantId() {
-        return tenants.defaultTenant().directoryTenantId();
     }
 
     /** The directory a request acts in: that of its token's tenant, resolved as Entra resolves it. */
