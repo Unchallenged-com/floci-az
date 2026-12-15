@@ -10,9 +10,11 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -31,9 +33,9 @@ public class TokenEndpoint implements EntraEndpoint {
 
     /**
      * Client authentication methods the endpoint accepts: a secret in the form, a secret in HTTP
-     * Basic, and a {@code client_assertion} (accepted unverified). Secrets are checked only when
-     * {@code entra.validate-client-credentials} is on; either way the client is identified from the
-     * form, or from the HTTP Basic user when the form names none.
+     * Basic, and a {@code client_assertion} signed with one of the application's certificates. Secrets
+     * and assertions are checked only when {@code entra.validate-client-credentials} is on; either way
+     * the client is identified from the form, or from the HTTP Basic user when the form names none.
      */
     private static final List<String> AUTH_METHODS =
             List.of("client_secret_post", "client_secret_basic", "private_key_jwt");
@@ -99,11 +101,28 @@ public class TokenEndpoint implements EntraEndpoint {
         }
         ClientCredentials credentials = ClientCredentials.from(form, authorizationHeader(request));
         Optional<ClientAuthenticator.Rejection> rejection =
-                authenticator.authenticate(credentials, request.tenant(), grant.requiresClientCredential());
+                authenticator.authenticate(credentials, request.tenant(), grant.requiresClientCredential(),
+                        assertionAudiences(request));
         if (rejection.isPresent()) {
             return responses.error(rejection.get().error(), rejection.get().argArray());
         }
         return grant.handle(tokenRequest(request, form, credentials));
+    }
+
+    /**
+     * The {@code aud} a client assertion may name: this token endpoint, v2.0 or v1.0, under the tenant segment the
+     * request was sent to or the tenant it resolved to, or the tenant's v2.0 issuer, which Graph's key-rolling sample
+     * uses as the assertion audience.
+     */
+    private static Set<String> assertionAudiences(EntraRequest request) {
+        Set<String> audiences = new LinkedHashSet<>();
+        for (String tenant : List.of(request.tenantSegment(), request.tenantId())) {
+            String base = request.baseUrl() + "/" + tenant + "/";
+            audiences.add(base + V2_PATH);
+            audiences.add(base + V1_PATH);
+            audiences.add(base + "v2.0");
+        }
+        return audiences;
     }
 
     private static String authorizationHeader(EntraRequest request) {
@@ -129,6 +148,6 @@ public class TokenEndpoint implements EntraEndpoint {
         return new TokenRequest(form, request.tenantId(), directoryTenantId, request.baseUrl(), v2, clientId, appId,
                 clientObjectId, issuers.issuer(request.baseUrl(), request.tenantId(), v2), scope,
                 config.services().entra().tokenLifetimeSeconds(),
-                credentials.clientSecret() != null || credentials.assertion());
+                credentials.clientSecret() != null || credentials.hasAssertion());
     }
 }

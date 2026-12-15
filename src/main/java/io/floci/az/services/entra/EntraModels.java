@@ -83,7 +83,12 @@ public final class EntraModels {
         Instant expiresAt
     ) {}
 
-    /** Refresh consent; only a SHA-256 digest of its opaque bearer token is stored as the key. */
+    /**
+     * Refresh consent; only a SHA-256 digest of its opaque bearer token is stored as the key. {@code authTime} is when
+     * the user signed in for it, carried over to each replacement, so that revoking the user's sessions ends the
+     * whole chain; null in a token stored before it was recorded.
+     */
     public record RefreshToken(String tenantId, String directoryTenantId, String clientId, String userObjectId,
-                               String scope, boolean confidentialClient, boolean spa, Instant expiresAt) {}
+                               String scope, boolean confidentialClient, boolean spa, Instant expiresAt,
+                               Instant authTime) {}
 }

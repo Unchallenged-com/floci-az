@@ -30,6 +30,10 @@ public enum AadstsError {
     REFRESH_TOKEN_INVALID(70000, "invalid_grant", 400,
             "refresh token is invalid, revoked, or does not match the client, tenant or user"),
     REFRESH_TOKEN_EXPIRED(700082, "invalid_grant", 400, "refresh token has expired due to inactivity"),
+    REFRESH_TOKEN_REVOKED(50173, "invalid_grant", 400,
+            "The provided grant has expired due to it being revoked, a fresh auth token is needed. The user might "
+                    + "have changed or reset their password. The grant was issued on '%s' and the TokensValidFrom "
+                    + "date (before which tokens are not valid) for this user is '%s'."),
     SPA_REFRESH_TOKEN_EXPIRED(700084, "invalid_grant", 400,
             "refresh token was issued to a single-page app and has reached its fixed lifetime"),
     INVALID_SCOPE(70011, "invalid_scope", 400, "The provided value for the input parameter 'scope' is not valid."),
@@ -39,6 +43,7 @@ public enum AadstsError {
     PASSWORD_CHANGE_REQUIRED(50055, "invalid_grant", 400, "The password has expired and must be changed."),
     MISSING_REQUIRED_PARAMETER(900144, "invalid_request", 400,
             "The request body must contain the following parameter: '%s'."),
+    APPLICATION_DISABLED(7000112, "unauthorized_client", 400, "Application '%s'(%s) is disabled."),
     APPLICATION_NOT_FOUND(700016, "unauthorized_client", 400,
             "Application with identifier '%s' was not found in the directory '%s'. This can happen if the "
                     + "application has not been installed by the administrator of the tenant or consented to by "
@@ -55,6 +60,21 @@ public enum AadstsError {
             "Tenant '%s' not found. Check to make sure you have the correct tenant ID and are signing into the "
                     + "correct cloud. Check with your subscription administrator, this may happen if there are no "
                     + "active subscriptions for the tenant."),
+    MALFORMED_JWT(50027, "invalid_request", 400, "JWT token is invalid or malformed."),
+    CLIENT_ASSERTION_KEY_NOT_FOUND(700027, "invalid_client", 401,
+            "The certificate with identifier used to sign the client assertion is not registered on application. "
+                    + "[Reason - The key was not found., %sPlease visit the Azure Portal, Graph Explorer or directly use "
+                    + "MS Graph to see configured keys for app Id '%s'. Review the documentation at "
+                    + "https://docs.microsoft.com/en-us/graph/deployments to determine the corresponding service endpoint "
+                    + "and https://docs.microsoft.com/en-us/graph/api/application-get?view=graph-rest-1.0&tabs=http to "
+                    + "build a query request URL, such as 'https://graph.microsoft.com/beta/applications/%s']"),
+    INVALID_CLIENT_ASSERTION(700027, "invalid_client", 401, "Client assertion failed signature validation."),
+    CLIENT_ASSERTION_OUTSIDE_TIME_RANGE(700024, "invalid_client", 401,
+            "Client assertion is not within its valid time range. Current time: %s, assertion valid from %s, expiry "
+                    + "time of assertion %s. Review the documentation at "
+                    + "https://learn.microsoft.com/entra/identity-platform/certificate-credentials ."),
+    CLIENT_ASSERTION_SUBJECT_MISMATCH(50048, "invalid_client", 401,
+            "Subject mismatches Issuer claim in the client assertion."),
     SERIALISATION_FAILED(50000, "server_error", 500, "serialisation failed");
 
     private final int code;

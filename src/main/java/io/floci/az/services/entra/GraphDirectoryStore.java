@@ -80,12 +80,16 @@ public class GraphDirectoryStore implements Resettable {
 
     /** Application property holding the client secrets. */
     public static final String PASSWORD_CREDENTIALS = "passwordCredentials";
+    /** An application's certificates; each holds its certificate in {@code key}, which Graph answers only on request. */
+    public static final String KEY_CREDENTIALS = "keyCredentials";
     /** A plaintext secret inside a password credential; hashed on write, never persisted. */
     public static final String SECRET_TEXT = "secretText";
     /** The stored {@link SecretHash} inside a password credential. Internal, never served by Graph. */
     public static final String SECRET_HASH = "secretHash";
     /** User password policy and internal password hash; plaintext is hashed on write. */
     public static final String PASSWORD_PROFILE = "passwordProfile";
+    /** User property: refresh tokens signed in for before this instant are revoked (Graph's revokeSignInSessions). */
+    public static final String SIGN_IN_SESSIONS_VALID_FROM = "signInSessionsValidFromDateTime";
 
     /**
      * The hash of {@link EntraStore#DEV_CLIENT_SECRET}. The dev secret is public, so its salt is a

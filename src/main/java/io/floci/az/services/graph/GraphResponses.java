@@ -8,7 +8,9 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -38,14 +40,54 @@ final class GraphResponses {
                 "Resource '" + id + "' does not exist or one of its queried reference-property objects are not present.");
     }
 
+    /** Graph's answer to a write that would give {@code property} a value another object already has. */
+    Response conflict(String property) {
+        String message = "Another object with the same value for property " + property + " already exists.";
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("code", "ObjectConflict");
+        detail.put("message", message);
+        detail.put("target", property);
+        return error(400, "Request_BadRequest", message, List.of(detail));
+    }
+
+    /** The properties a {@code $select} names, in its order; empty when there is none. */
+    static List<String> selection(String select) {
+        List<String> properties = new ArrayList<>();
+        if (select != null) {
+            for (String property : select.split(",")) {
+                if (!property.isBlank()) {
+                    properties.add(property.trim());
+                }
+            }
+        }
+        return properties;
+    }
+
+    /** One object of {@code entitySet} as Graph answers a {@code $select}: the {@code properties} of {@code full}. */
+    Response selected(String baseContext, String entitySet, Map<String, Object> full, List<String> properties) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("@odata.context", baseContext + "$metadata#" + entitySet + "(" + String.join(",", properties) + ")/$entity");
+        for (String property : properties) {
+            body.put(property, full.get(property));
+        }
+        return json(200, body);
+    }
+
     Response methodNotAllowed() {
         return Response.status(405).build();
     }
 
     Response error(int status, String code, String message) {
+        return error(status, code, message, null);
+    }
+
+    private Response error(int status, String code, String message, List<Map<String, Object>> details) {
         Map<String, Object> error = new LinkedHashMap<>();
         error.put("code", code);
         error.put("message", message);
+        if (details != null) {
+            error.put("details", details);
+        }
         error.put("innerError", Map.of("date", Instant.now().toString(), "request-id", UUID.randomUUID().toString(),
                 "client-request-id", UUID.randomUUID().toString()));
         return json(status, Map.of("error", error));

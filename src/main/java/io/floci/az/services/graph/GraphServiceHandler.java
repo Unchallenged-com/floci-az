@@ -4,6 +4,7 @@ import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.AzureServiceHandler;
 import io.floci.az.core.JacksonConfig;
+import io.floci.az.core.auth.BearerClaims;
 import io.floci.az.core.auth.TokenTenantHint;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudProfile;
@@ -49,7 +50,14 @@ import java.util.function.Predicate;
  *       provider during initialization</li>
  *   <li>{@code GET} / {@code POST v1.0/groups}, {@code DELETE v1.0/groups/{id}}: list, create and delete
  *       groups ({@link GraphGroups})</li>
- *   <li>{@code GET v1.0/users}, {@code DELETE v1.0/users/{id}}: list and delete users ({@link GraphUsers})</li>
+ *   <li>{@code GET} / {@code POST v1.0/users}, {@code GET} / {@code PATCH} / {@code DELETE v1.0/users/{id}} and
+ *       {@code POST v1.0/users/{id}/revokeSignInSessions}: list, create, read, update and delete users, and revoke
+ *       their sessions ({@link GraphUsers})</li>
+ *   <li>{@code GET} / {@code PATCH v1.0/servicePrincipals/{id}} and {@code servicePrincipals(appId='...')}, and
+ *       their {@code addKey} and {@code removeKey}: read and update a service principal, {@code accountEnabled} and
+ *       its certificates included ({@link GraphServicePrincipals})</li>
+ *   <li>{@code GET v1.0/me} and {@code POST v1.0/me/revokeSignInSessions}: the signed-in user of a delegated
+ *       token</li>
  *   <li>{@code POST v1.0/users/{id}/getMemberGroups} — transitive group membership (direct only;
  *       no nested-group support yet)</li>
  *   <li>{@code POST v1.0/groups/{id}/members/$ref} — add a member</li>
@@ -117,15 +125,33 @@ public class GraphServiceHandler implements AzureServiceHandler {
                     ? groups(tenantId).delete(segments[1])
                     : methodNotAllowed();
         }
+        if ("me".equals(segments[0])) {
+            return me(request, segments);
+        }
         if (segments.length == 1 && "users".equals(segments[0])) {
-            return "GET".equals(request.method())
-                    ? users(tenantId).list(request)
-                    : methodNotAllowed();
+            return switch (request.method()) {
+                case "GET" -> users(tenantId).list(request);
+                case "POST" -> users().create(request);
+                default -> methodNotAllowed();
+            };
         }
         if (segments.length == 2 && "users".equals(segments[0])) {
-            return "DELETE".equals(request.method())
-                    ? users(tenantId).delete(segments[1])
+            return switch (request.method()) {
+                case "GET" -> users().get(segments[1], request);
+                case "PATCH" -> users().patch(segments[1], request);
+                case "DELETE" -> users(tenantId).delete(segments[1]);
+                default -> methodNotAllowed();
+            };
+        }
+        if (segments.length == 3 && "users".equals(segments[0]) && "revokeSignInSessions".equals(segments[2])) {
+            return "POST".equals(request.method())
+                    ? users().revokeSignInSessions(segments[1])
                     : methodNotAllowed();
+        }
+        Response servicePrincipal = new GraphServicePrincipals(store, mapper, new GraphResponses(mapper), tenantId(),
+                graphBase(tenantId())).handle(request, segments);
+        if (servicePrincipal != null) {
+            return servicePrincipal;
         }
         if (segments.length == 1 && "servicePrincipals".equals(segments[0])) {
             return "GET".equals(request.method())
@@ -153,6 +179,30 @@ public class GraphServiceHandler implements AzureServiceHandler {
     }
 
     // ── Endpoints ────────────────────────────────────────────────────────────────
+
+    /**
+     * {@code GET v1.0/me} and {@code POST v1.0/me/revokeSignInSessions}: the user the bearer token signed in, as
+     * {@code users/{id}} answers it. {@code /me} needs a delegated token: one for an application is refused as Graph
+     * refuses it, and a request without a token as Graph answers an empty one.
+     */
+    private Response me(AzureRequest request, String[] segments) {
+        boolean read = segments.length == 1;
+        if (!read && (segments.length > 2 || !"revokeSignInSessions".equals(segments[1]))) {
+            return notFound("Unsupported Graph endpoint: v1.0/" + String.join("/", segments));
+        }
+        if (!request.method().equals(read ? "GET" : "POST")) {
+            return methodNotAllowed();
+        }
+        BearerClaims claims = BearerClaims.of(request);
+        GraphResponses responses = new GraphResponses(mapper);
+        if (!claims.present()) {
+            return responses.error(401, "InvalidAuthenticationToken", "Access token is empty.");
+        }
+        if (!"user".equalsIgnoreCase(claims.idtyp()) || claims.oid() == null) {
+            return responses.error(400, "BadRequest", "/me request is only valid with delegated authentication flow.");
+        }
+        return read ? users().get(claims.oid(), request) : users().revokeSignInSessions(claims.oid());
+    }
 
     private Response listGroups(AzureRequest request, String tenantId) {
         Predicate<DirectoryObject> filter;
@@ -290,9 +340,18 @@ public class GraphServiceHandler implements AzureServiceHandler {
         return new GraphUsers(store, mapper, new GraphResponses(mapper), tenantId, graphBase(tenantId));
     }
 
+    private GraphUsers users() {
+        return users(tenantId());
+    }
+
     /** The {@code v1.0} base of the Graph endpoint of the tenant's cloud, as {@link #listGroups} answers it. */
     private String graphBase(String tenantId) {
         return azureDirectory.cloudOfTenant(tenantId).endpoints().microsoftGraph() + "/v1.0/";
+    }
+
+    /** The directory every Graph request acts in: the default tenant's, until callers carry their own. */
+    private String tenantId() {
+        return tenants.defaultTenant().directoryTenantId();
     }
 
     /** The directory a request acts in: that of its token's tenant, resolved as Entra resolves it. */

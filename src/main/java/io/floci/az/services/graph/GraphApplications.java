@@ -42,7 +42,10 @@ import java.util.regex.Pattern;
  * the rest, so clients that write {@code api}, {@code web}, {@code identifierUris} and the like read
  * them back as sent. A created registration gets a service principal too, so the emulator's token
  * endpoint and service-principal discovery know it. A secret is returned once, by {@code addPassword};
- * the store keeps only its hash.
+ * the store keeps only its hash. Certificates ({@code keyCredentials}) are written with the application or
+ * added and removed by {@code addKey} and {@code removeKey}, each with a proof of possession of a certificate
+ * the application already holds ({@link GraphKeyCredentials}); a {@code GET} of one application answers a
+ * {@code $select} with the properties it names, and only then a certificate's {@code key}.
  */
 final class GraphApplications {
 
@@ -59,6 +62,7 @@ final class GraphApplications {
     private final GraphDirectoryStore store;
     private final ObjectMapper mapper;
     private final GraphResponses responses;
+    private final GraphKeyCredentials keys;
     private final SecureRandom random;
     private final String baseContext;
     private final String tenantId;
@@ -69,6 +73,7 @@ final class GraphApplications {
         this.store = store;
         this.mapper = mapper;
         this.responses = responses;
+        this.keys = new GraphKeyCredentials(mapper, responses, baseContext);
         this.random = random;
         this.baseContext = baseContext;
         this.tenantId = tenantId;
@@ -83,7 +88,7 @@ final class GraphApplications {
             Optional<DirectoryObject> app = byAppId(byAppId.group(1));
             if (segments.length == 1) {
                 return app.map(a -> method.equals("GET")
-                        ? responses.json(200, application(a, true)) : responses.methodNotAllowed())
+                        ? get(a, request.queryParams().get("$select")) : responses.methodNotAllowed())
                     .orElseGet(() -> responses.notFound(byAppId.group(1)));
             }
             if (app.isEmpty()) {
@@ -113,7 +118,7 @@ final class GraphApplications {
         }
         if (segments.length == 2) {
             return switch (method) {
-                case "GET" -> responses.json(200, application(app.get(), true));
+                case "GET" -> get(app.get(), request.queryParams().get("$select"));
                 case "PATCH" -> patch(request, app.get());
                 case "DELETE" -> delete(app.get());
                 default -> responses.methodNotAllowed();
@@ -238,6 +243,8 @@ final class GraphApplications {
         return switch (action.toLowerCase(Locale.ROOT)) {
             case "addpassword" -> addPassword(request, app);
             case "removepassword" -> removePassword(request, app);
+            case "addkey" -> keys.addKey(request, app, "Application", change -> update(app.id(), change));
+            case "removekey" -> keys.removeKey(request, app, change -> update(app.id(), change));
             default -> responses.badRequest("Unsupported action '" + action + "' on applications.");
         };
     }
@@ -299,6 +306,10 @@ final class GraphApplications {
         if (readOnly.isPresent()) {
             return responses.badRequest("Property '" + readOnly.get() + "' is read-only and cannot be set.");
         }
+        Optional<String> invalidKeys = keys.write(body, null, "Application");
+        if (invalidKeys.isPresent()) {
+            return responses.badRequest(invalidKeys.get());
+        }
         Object bound = body.get(OWNERS_BIND);
         if (bound != null && !(bound instanceof List<?> references && references.stream().allMatch(String.class::isInstance))) {
             return responses.badRequest(OWNERS_BIND + " must be an array of object references.");
@@ -346,6 +357,10 @@ final class GraphApplications {
         Optional<String> readOnly = readOnlyProperty(body);
         if (readOnly.isPresent()) {
             return responses.badRequest("Property '" + readOnly.get() + "' is read-only and cannot be set.");
+        }
+        Optional<String> invalidKeys = keys.write(body, app.props().get(GraphDirectoryStore.KEY_CREDENTIALS), "Application");
+        if (invalidKeys.isPresent()) {
+            return responses.badRequest(invalidKeys.get());
         }
         // Graph semantics: the properties named are replaced, the rest of the object is kept.
         Optional<DirectoryObject> updated = update(app.id(), current -> writeProperties(current, body));
@@ -484,6 +499,20 @@ final class GraphApplications {
      * property the registration was written with; {@code secretText} is never returned here.
      */
     Map<String, Object> application(DirectoryObject app, boolean withContext) {
+        return application(app, withContext, false);
+    }
+
+    /**
+     * One application: every property when {@code select} is absent, otherwise those it names, with the
+     * certificates' {@code key}s.
+     */
+    private Response get(DirectoryObject app, String select) {
+        List<String> properties = GraphResponses.selection(select);
+        return properties.isEmpty() ? responses.json(200, application(app, true))
+                : responses.selected(baseContext, "applications", application(app, false, true), properties);
+    }
+
+    private Map<String, Object> application(DirectoryObject app, boolean withContext, boolean withKeys) {
         Map<String, Object> body = new LinkedHashMap<>();
         if (withContext) {
             body.put("@odata.context", baseContext + "$metadata#applications/$entity");
@@ -519,6 +548,7 @@ final class GraphApplications {
                 body.put(field.getKey(), mapper.convertValue(field.getValue(), Object.class));
             }
         });
+        body.put("keyCredentials", keys.shapes(app.props().path(GraphDirectoryStore.KEY_CREDENTIALS), withKeys));
         List<Map<String, Object>> credentials = new ArrayList<>();
         for (JsonNode credential : app.props().path(GraphDirectoryStore.PASSWORD_CREDENTIALS)) {
             credentials.add(passwordCredential(credential));

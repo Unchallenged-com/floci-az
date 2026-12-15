@@ -228,16 +228,16 @@ class RefreshTokenGrantIntegrationTest {
     void expiryRevocationAndMissingUsersAreRejected() {
         for (boolean spa : new boolean[]{false, true}) {
             String expired = store.issueRefreshToken(new RefreshToken(TENANT, TENANT, EntraStore.DEV_CLIENT_ID,
-                    EntraStore.DEV_USER_OBJECT_ID, SCOPE, false, spa, Instant.now().minusSeconds(1)));
+                    EntraStore.DEV_USER_OBJECT_ID, SCOPE, false, spa, Instant.now().minusSeconds(1), Instant.now()));
             refresh(expired, false).then().statusCode(400).body("error", is("invalid_grant"))
                     .body("error_codes", contains(spa ? 700084 : 700082));
         }
         String revoked = store.issueRefreshToken(new RefreshToken(TENANT, TENANT, EntraStore.DEV_CLIENT_ID,
-                EntraStore.DEV_USER_OBJECT_ID, SCOPE, false, false, Instant.now().plusSeconds(3600)));
+                EntraStore.DEV_USER_OBJECT_ID, SCOPE, false, false, Instant.now().plusSeconds(3600), Instant.now()));
         store.revokeRefreshToken(revoked);
         refresh(revoked, false).then().statusCode(400).body("error", is("invalid_grant"));
         String deletedUser = store.issueRefreshToken(new RefreshToken(TENANT, TENANT, EntraStore.DEV_CLIENT_ID,
-                "no-longer-present", SCOPE, false, false, Instant.now().plusSeconds(3600)));
+                "no-longer-present", SCOPE, false, false, Instant.now().plusSeconds(3600), Instant.now()));
         refresh(deletedUser, false).then().statusCode(400).body("error", is("invalid_grant"));
     }
 
@@ -281,7 +281,7 @@ class RefreshTokenGrantIntegrationTest {
     @Test
     void nonSpaReplacementHasANewNinetyDayLifetime() {
         String token = store.issueRefreshToken(new RefreshToken(TENANT, TENANT, EntraStore.DEV_CLIENT_ID,
-                EntraStore.DEV_USER_OBJECT_ID, SCOPE, false, false, Instant.now().plusSeconds(3600)));
+                EntraStore.DEV_USER_OBJECT_ID, SCOPE, false, false, Instant.now().plusSeconds(3600), Instant.now()));
         String replacement = refresh(token, false).then().statusCode(200).extract().path("refresh_token");
         Instant expiry = store.getRefreshToken(replacement).orElseThrow().expiresAt();
         assertTrue(expiry.isAfter(Instant.now().plus(Duration.ofDays(89))));
