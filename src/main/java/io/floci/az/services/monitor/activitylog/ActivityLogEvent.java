@@ -18,13 +18,13 @@ import java.util.Set;
  * @param eventName            {@code BeginRequest} or {@code EndRequest}
  * @param operationName        such as {@code Microsoft.Storage/storageAccounts/write}
  * @param level                {@code Informational}, {@code Warning}, {@code Error}
- * @param status               {@code Started}, {@code Succeeded}, {@code Failed}
+ * @param status               {@code Started}, {@code Accepted}, {@code Succeeded}, {@code Failed}
  * @param subStatus            the HTTP status word of an EndRequest ({@code Created}, {@code NotFound}), else empty
  * @param caller               the caller's user name, else object id, else app id; null when the request bore no token
  * @param claims               the caller's token claims, every value a string
  * @param action               the RBAC action the request needed ({@code authorization.action})
  * @param scope                the resource id the action targeted ({@code authorization.scope})
- * @param httpMethod           the request method
+ * @param httpMethod           the request method; null for an entry no request carried
  * @param httpUri              the request path and query
  * @param clientRequestId      the request's {@code x-ms-client-request-id}, or null
  * @param clientIpAddress      the transport peer address, or null
@@ -66,8 +66,9 @@ public record ActivityLogEvent(String eventDataId, String operationId, String co
             : "BeginRequest".equals(eventName) ? "Begin request" : eventName));
         put(json, select, "category", localizable(category, category));
         put(json, select, "eventTimestamp", eventTimestamp.toString());
-        if (!"Policy".equals(category)) {
-            // The Policy event schema has no httpRequest element.
+        if (!"Policy".equals(category) && httpMethod != null) {
+            // The Policy event schema has no httpRequest element, nor has the completion of a long-running operation,
+            // which no request carried.
             put(json, select, "httpRequest", httpRequest());
         }
         put(json, select, "id", id());

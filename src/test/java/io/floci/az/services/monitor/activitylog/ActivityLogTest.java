@@ -164,8 +164,8 @@ class ActivityLogTest {
     void resourceGroupWritesAndActionsAreLogged() {
         list("eventTimestamp ge '" + since + "' and resourceUri eq '" + RG_SCOPE + "'")
                 .statusCode(200)
-                .body("value[0].operationName.value", equalTo("Microsoft.Resources/subscriptions/resourceGroups/write"))
-                .body("value[0].resourceType.value", equalTo("Microsoft.Resources/subscriptions/resourceGroups"))
+                .body("value[0].operationName.value", equalTo("Microsoft.Resources/subscriptions/resourcegroups/write"))
+                .body("value[0].resourceType.value", equalTo("Microsoft.Resources/subscriptions/resourcegroups"))
                 .body("value[0].resourceProviderName.value", equalTo("Microsoft.Resources"));
 
         given().contentType("application/json")

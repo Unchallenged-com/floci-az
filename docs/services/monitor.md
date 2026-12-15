@@ -211,7 +211,9 @@ claims of the request's bearer token, the `x-ms-correlation-request-id` and `x-m
 headers, the `authorization` action and scope, the `httpRequest` method, uri and client address, and
 the resource's id, type, provider, group and subscription. Operation names follow ARM:
 `Microsoft.Storage/storageAccounts/write`, `.../delete`, `.../listKeys/action`,
-`Microsoft.Resources/subscriptions/resourceGroups/write`.
+`Microsoft.Resources/subscriptions/resourcegroups/write`. A resource group's entries spell `resourcegroups` in lower
+case, in the operation name, the resource type and the resource id (`/subscriptions/{sub}/resourcegroups/{rg}`), as
+Resource Manager's recorded entries do.
 
 A PUT or PATCH also carries its bodies, as JSON text, the way Resource Manager records them: the body it was sent,
 compacted, as `properties.requestbody` (lowercase, as Azure spells it) on its `BeginRequest` entry, and, when it
@@ -226,6 +228,13 @@ root group being named after the tenant; empty outside any subscription). An `En
 `serviceRequestId`: `null` for the writes Resource Manager serves itself (`Microsoft.Resources`, such as resource
 groups, and `Microsoft.Authorization`, such as role assignments), as its recorded entries show, and a request id for
 the other providers.
+
+A resource group delete that answers `202` (with `parity-overrides.resource-group-delete`, on from `parity: azure`)
+ends with an `Accepted` `EndRequest` entry (`subStatus` `Accepted`, `properties.statusCode` `Accepted`). Once the
+group is gone, the operation's own `EndRequest` entry follows, as Resource Manager's recorded delete shows: `Succeeded`
+with an empty `subStatus`, the request's correlation id and caller under a new `operationId`, no `httpRequest`, and
+`properties` holding `statusCode` `OK` and no `serviceRequestId`. A delete left blocked (a resource of the group still
+in use) gets none.
 
 The log is kept for 90 days (`activity-log.retention-days`), as Azure keeps it, and at most `activity-log.capacity`
 entries (10000 by default; set it empty for the retention alone), in the Monitor service's store: it survives a

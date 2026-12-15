@@ -9,6 +9,7 @@ import io.floci.az.core.arm.ArmResourceId;
 import io.floci.az.core.arm.ArmVerdict;
 import io.floci.az.core.auth.BearerClaims;
 import io.floci.az.core.directory.AzureDirectory;
+import io.floci.az.core.directory.ResourceGroups;
 import io.floci.az.services.managementgroups.ManagementGroupStore;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -39,6 +40,10 @@ import java.util.UUID;
  * role assignment write shows. Every entry ends with the {@code eventCategory}, {@code entity}, {@code message} and
  * {@code hierarchy} properties Resource Manager adds, and an {@code EndRequest} entry carries a
  * {@code serviceRequestId}: {@code null} for the providers Resource Manager serves itself, as its recorded entries show.
+ * A resource group delete answered {@code 202} ends {@code Accepted}, followed, once the group is gone, by the
+ * operation's own {@code Succeeded} entry, with a new operation id, no request and no {@code serviceRequestId}, as
+ * Resource Manager's recorded resource group delete shows; a group the delete left in place (a blocked delete) gets
+ * no such entry.
  */
 @ApplicationScoped
 public class ActivityLogRule implements ArmRequestRule {
@@ -60,6 +65,7 @@ public class ActivityLogRule implements ArmRequestRule {
     private final ActivityLog log;
     private final AzureDirectory directory;
     private final ManagementGroupStore managementGroups;
+    private final ResourceGroups resourceGroups;
     private final boolean enabled;
 
     /** The operations begun and not yet ended, by call identity. */
@@ -74,10 +80,11 @@ public class ActivityLogRule implements ArmRequestRule {
 
     @Inject
     public ActivityLogRule(ActivityLog log, AzureDirectory directory, ManagementGroupStore managementGroups,
-                           EmulatorConfig config) {
+                           ResourceGroups resourceGroups, EmulatorConfig config) {
         this.log = log;
         this.directory = directory;
         this.managementGroups = managementGroups;
+        this.resourceGroups = resourceGroups;
         this.enabled = config.services().monitor().enabled() && config.services().monitor().activityLog().enabled();
     }
 
@@ -140,8 +147,32 @@ public class ActivityLogRule implements ArmRequestRule {
         if (responseBody != null) {
             properties.put("responseBody", responseBody);
         }
-        log.record(entry(facts, "EndRequest", succeeded ? "Succeeded" : "Failed", subStatus,
+        boolean accepted = status == 202 && isResourceGroupDelete(call);
+        log.record(entry(facts, "EndRequest", accepted ? "Accepted" : succeeded ? "Succeeded" : "Failed", subStatus,
             succeeded ? "Informational" : "Error", withResourceManagerFields(facts, properties)));
+        if (accepted && !resourceGroups.exists(facts.subscriptionId(), facts.resourceGroupName())) {
+            logCompletion(facts);
+        }
+    }
+
+    /**
+     * The {@code Succeeded} entry of a long-running operation that completed: the caller and resource of its request,
+     * under a new operation id, with no request ({@code httpRequest}) and only {@code statusCode} {@code OK} before the
+     * fields Resource Manager adds, as Resource Manager's recorded resource group delete shows.
+     */
+    private void logCompletion(ActivityLog.RequestFacts request) {
+        ActivityLog.RequestFacts completion = new ActivityLog.RequestFacts(UUID.randomUUID().toString(),
+            request.correlationId(), request.caller(), request.claims(), request.action(), null, null, null, null,
+            request.resourceId(), request.resourceType(), request.resourceProviderName(), request.resourceGroupName(),
+            request.subscriptionId(), request.tenantId());
+        Map<String, String> properties = new LinkedHashMap<>();
+        properties.put("statusCode", ActivityLogEvent.subStatusOf(200));
+        log.record(entry(completion, "EndRequest", "Succeeded", "", "Informational",
+            withResourceManagerFields(completion, properties)));
+    }
+
+    private static boolean isResourceGroupDelete(ArmCall call) {
+        return "DELETE".equals(call.method()) && call.id().providerNamespace() == null;
     }
 
     /**
@@ -244,7 +275,8 @@ public class ActivityLogRule implements ArmRequestRule {
 
     static String resourceType(ArmResourceId id) {
         if (id.providerNamespace() == null) {
-            return "Microsoft.Resources/subscriptions/resourceGroups";
+            // Lower case, as Resource Manager's recorded resource group entries spell it.
+            return "Microsoft.Resources/subscriptions/resourcegroups";
         }
         if (id.isCollection() && id.types().size() > 1) {
             return id.providerNamespace() + "/" + String.join("/", id.types().subList(0, id.types().size() - 1));
@@ -255,7 +287,7 @@ public class ActivityLogRule implements ArmRequestRule {
     /** The resource the entry is about: the resource itself, or the resource an action was posted to. */
     static String resourceId(ArmResourceId id) {
         if (id.providerNamespace() == null) {
-            return "/subscriptions/" + id.subscriptionId() + "/resourceGroups/" + id.resourceGroup();
+            return "/subscriptions/" + id.subscriptionId() + "/resourcegroups/" + id.resourceGroup();
         }
         if (id.isCollection() && id.types().size() > 1) {
             String path = id.id();
