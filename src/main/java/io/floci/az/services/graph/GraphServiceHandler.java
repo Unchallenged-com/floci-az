@@ -49,8 +49,9 @@ import java.util.function.Predicate;
  *   <li>{@code GET} / {@code POST v1.0/users}, {@code GET} / {@code PATCH} / {@code DELETE v1.0/users/{id}} and
  *       {@code POST v1.0/users/{id}/revokeSignInSessions}: list, create, read, update and delete users, and revoke
  *       their sessions ({@link GraphUsers})</li>
- *   <li>{@code GET} / {@code PATCH v1.0/servicePrincipals/{id}} and {@code servicePrincipals(appId='...')}: read
- *       and update a service principal, {@code accountEnabled} included ({@link GraphServicePrincipals})</li>
+ *   <li>{@code GET} / {@code PATCH v1.0/servicePrincipals/{id}} and {@code servicePrincipals(appId='...')}, and
+ *       their {@code addKey} and {@code removeKey}: read and update a service principal, {@code accountEnabled} and
+ *       its certificates included ({@link GraphServicePrincipals})</li>
  *   <li>{@code GET v1.0/me} and {@code POST v1.0/me/revokeSignInSessions}: the signed-in user of a delegated
  *       token</li>
  *   <li>{@code POST v1.0/users/{id}/getMemberGroups} — transitive group membership (direct only;

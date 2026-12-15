@@ -8,6 +8,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -47,6 +48,29 @@ final class GraphResponses {
         detail.put("message", message);
         detail.put("target", property);
         return error(400, "Request_BadRequest", message, List.of(detail));
+    }
+
+    /** The properties a {@code $select} names, in its order; empty when there is none. */
+    static List<String> selection(String select) {
+        List<String> properties = new ArrayList<>();
+        if (select != null) {
+            for (String property : select.split(",")) {
+                if (!property.isBlank()) {
+                    properties.add(property.trim());
+                }
+            }
+        }
+        return properties;
+    }
+
+    /** One object of {@code entitySet} as Graph answers a {@code $select}: the {@code properties} of {@code full}. */
+    Response selected(String baseContext, String entitySet, Map<String, Object> full, List<String> properties) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("@odata.context", baseContext + "$metadata#" + entitySet + "(" + String.join(",", properties) + ")/$entity");
+        for (String property : properties) {
+            body.put(property, full.get(property));
+        }
+        return json(200, body);
     }
 
     Response methodNotAllowed() {

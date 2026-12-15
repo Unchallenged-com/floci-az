@@ -27,7 +27,9 @@ group) is available here too.
 | `GET /v1.0/me` | The signed-in user of a delegated token, as `users/{id}` answers it |
 | `POST /v1.0/me/revokeSignInSessions` | Revoke the signed-in user's refresh tokens |
 | `GET /v1.0/servicePrincipals/{id}` or `servicePrincipals(appId='{id}')` | One service principal with Graph's default properties, `accountEnabled` included |
-| `PATCH /v1.0/servicePrincipals/{id}` or `servicePrincipals(appId='{id}')` | Update a service principal (`accountEnabled` and the rest): `204` |
+| `PATCH /v1.0/servicePrincipals/{id}` or `servicePrincipals(appId='{id}')` | Update a service principal (`accountEnabled`, `keyCredentials` and the rest): `204` |
+| `POST /v1.0/servicePrincipals/{id}/addKey` or `servicePrincipals(appId='{id}')/addKey` | Add a certificate to the principal, with a proof of possession of a current one: answers the `keyCredential` |
+| `POST /v1.0/servicePrincipals/{id}/removeKey` or `servicePrincipals(appId='{id}')/removeKey` | Remove one of the principal's certificates, with a proof of possession: `204` |
 | `POST /v1.0/users/{id}/getMemberGroups` | Group object ids a user directly belongs to |
 | `POST /v1.0/groups/{id}/members/$ref` | Add a member to a group |
 | `DELETE /v1.0/groups/{id}/members/{id}/$ref` | Remove a member from a group |
@@ -210,7 +212,9 @@ in the order Graph answers them, `@odata.context` `.../$metadata#servicePrincipa
 (`true` unless it was disabled), `appDisplayName`, `appOwnerOrganizationId` and `signInAudience` from the
 application of the same `appId` in the tenant, `servicePrincipalNames` holding the `appId`,
 `servicePrincipalType` `Application`, and the properties the principal does not have as `null` or `[]`. Properties
-written with `PATCH` are read back. A principal that is not there answers `404 Request_ResourceNotFound`.
+written with `PATCH` are read back. A `$select` answers the properties it names
+(`.../$metadata#servicePrincipals(id,appId,keyCredentials)/$entity`). A principal that is not there answers
+`404 Request_ResourceNotFound`.
 
 ### Update a service principal
 
@@ -339,10 +343,23 @@ code Graph documents for a malformed proof.
 With [`validate-client-credentials`](entra.md#client-credential-validation), the token endpoint checks a
 `client_assertion` against these certificates, so a certificate removed here is refused at the next token request.
 
+### Service principal certificates
+
+A service principal has its own `keyCredentials`, apart from its application's, written with `PATCH` on the
+principal and added and removed with
+[`addKey`](https://learn.microsoft.com/en-us/graph/api/serviceprincipal-addkey?view=graph-rest-1.0) and
+[`removeKey`](https://learn.microsoft.com/en-us/graph/api/serviceprincipal-removekey?view=graph-rest-1.0), by
+`servicePrincipals/{id}` or `servicePrincipals(appId='{appId}')`. They are stored, derived and answered as an
+application's certificates are: `key` only to a `$select` naming `keyCredentials`
+([get servicePrincipal](https://learn.microsoft.com/en-us/graph/api/serviceprincipal-get?view=graph-rest-1.0)).
+The proof of possession is signed with one of the principal's own valid certificates, its `iss` the principal's
+object id; the application's certificates prove nothing for it. The token endpoint does not read a principal's
+certificates: a `client_assertion` is checked against its application's only.
+
 ## Out of scope
 
 Full Graph CRUD beyond the slice above (service principals beyond discovery, reading and update, reading and
 updating one group and listing its owners, `deletedItems`, the `beta` endpoint
-the azuread Terraform provider uses, directory roles, conditional access, service principal `keyCredentials` and
-their `addKey` and `removeKey`, API permissions and `requiredResourceAccess`, federated identity credentials) remains open
+the azuread Terraform provider uses, directory roles, conditional access, API permissions and
+`requiredResourceAccess`, federated identity credentials) remains open
 ([#23](https://github.com/floci-io/floci-az/issues/23)).
