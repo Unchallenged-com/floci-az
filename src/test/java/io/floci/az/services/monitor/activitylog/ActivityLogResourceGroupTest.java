@@ -116,6 +116,40 @@ class ActivityLogResourceGroupTest {
                 .compareTo(Instant.parse((String) accepted.get("eventTimestamp"))) >= 0);
     }
 
+    @Test
+    void withoutACorrelationIdFromTheClientAWritesEntriesTakeTheCorrelationIdTheyAreLoggedUnderAsOperationId() {
+        given().contentType("application/json").body("{\"location\": \"eastus2\"}")
+                .when().put(GROUP + "?api-version=2022-09-01").then().statusCode(isOneOf(200, 201));
+
+        List<Map<String, Object>> entries = listGroup();
+        assertEquals(2, entries.size());
+        Object correlationId = entries.get(0).get("correlationId");
+        for (Map<String, Object> entry : entries) {
+            assertEquals(correlationId, entry.get("correlationId"));
+            assertEquals(correlationId, entry.get("operationId"),
+                    "the recorded write's operationId is its correlationId");
+        }
+    }
+
+    @Test
+    void withoutACorrelationIdFromTheClientADeletesCompletionAloneHasAnotherOperationId() {
+        createGroup("corr-rg-create-2");
+        given().when().delete(GROUP + "?api-version=2022-09-01").then().statusCode(202);
+
+        List<Map<String, Object>> entries = listGroup().stream()
+                .filter(e -> value(e, "operationName").equals("Microsoft.Resources/subscriptions/resourcegroups/delete"))
+                .toList();
+        assertEquals(3, entries.size());
+        Map<String, Object> begin = only(entries, "Started");
+        Map<String, Object> accepted = only(entries, "Accepted");
+        Map<String, Object> succeeded = only(entries, "Succeeded");
+        Object correlationId = begin.get("correlationId");
+        assertEquals(correlationId, begin.get("operationId"));
+        assertEquals(correlationId, accepted.get("operationId"));
+        assertEquals(correlationId, succeeded.get("correlationId"));
+        assertNotEquals(correlationId, succeeded.get("operationId"), "the recorded completion has an id of its own");
+    }
+
     private static Map<String, Object> only(List<Map<String, Object>> entries, String status) {
         List<Map<String, Object>> matching = entries.stream().filter(e -> status.equals(value(e, "status"))).toList();
         assertEquals(1, matching.size(), "one " + status + " entry");
@@ -129,6 +163,13 @@ class ActivityLogResourceGroupTest {
     @SuppressWarnings("unchecked")
     private static Map<String, Object> properties(Map<String, Object> entry) {
         return (Map<String, Object>) entry.get("properties");
+    }
+
+    private List<Map<String, Object>> listGroup() {
+        String body = given().when()
+                .get(LOGS + "&$filter=eventTimestamp ge '" + since + "' and resourceGroupName eq '" + RG + "'")
+                .then().statusCode(200).extract().asString();
+        return JsonPath.from(body).getList("value");
     }
 
     private List<Map<String, Object>> list(String correlationId) {

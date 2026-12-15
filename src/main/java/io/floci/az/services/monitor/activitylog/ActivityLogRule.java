@@ -307,11 +307,11 @@ public class ActivityLogRule implements ArmRequestRule {
     }
 
     /**
-     * The request-side facts of a logged call ({@link #isLogged}): its correlation id (the request's
-     * {@code x-ms-correlation-request-id}, or a new one), caller, claims, RBAC action, resource and scope. Other
-     * gate rules that write to the Activity Log, such as policy evaluation, build their entries from these too. An
-     * entry outside any subscription belongs to the caller's tenant as the directory resolves it, the tenant whose
-     * log lists it.
+     * The request-side facts of a logged call ({@link #isLogged}): its operation id, its correlation id (the
+     * request's {@code x-ms-correlation-request-id}, or else the operation id), caller, claims, RBAC action, resource
+     * and scope. Other gate rules that write to the Activity Log, such as policy evaluation, build their entries from
+     * these too. An entry outside any subscription belongs to the caller's tenant as the directory resolves it, the
+     * tenant whose log lists it.
      */
     private ActivityLog.RequestFacts facts(ArmCall call) {
         AzureRequest request = call.request();
@@ -329,8 +329,9 @@ public class ActivityLogRule implements ArmRequestRule {
                 tenantId = claims.claims().get("tid");
             }
         }
-        return new ActivityLog.RequestFacts(UUID.randomUUID().toString(),
-            correlationId == null ? UUID.randomUUID().toString() : correlationId,
+        // Without a client correlation id, Resource Manager's own is the operation id too, as its recorded writes show.
+        String operationId = UUID.randomUUID().toString();
+        return new ActivityLog.RequestFacts(operationId, correlationId == null ? operationId : correlationId,
             claims.present() ? caller(claims) : null, claims.activityLogClaims(), operationName(call),
             call.method(), uri, header(request, "x-ms-client-request-id"),
             request == null ? null : request.remoteAddress(), resourceId(id), resourceType(id),

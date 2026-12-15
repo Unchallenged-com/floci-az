@@ -209,7 +209,9 @@ request refused because its subscription is unknown or read-only is not. Reads a
 logged, as in Azure. Entries carry the caller and
 claims of the request's bearer token, the `x-ms-correlation-request-id` and `x-ms-client-request-id`
 headers, the `authorization` action and scope, the `httpRequest` method, uri and client address, and
-the resource's id, type, provider, group and subscription. Operation names follow ARM:
+the resource's id, type, provider, group and subscription. The `BeginRequest` and `EndRequest` entries of a request
+share an `operationId`; when the request has no `x-ms-correlation-request-id`, its `correlationId` is that
+`operationId`, as Resource Manager's recorded writes show. Operation names follow ARM:
 `Microsoft.Storage/storageAccounts/write`, `.../delete`, `.../listKeys/action`,
 `Microsoft.Resources/subscriptions/resourcegroups/write`. A resource group's entries spell `resourcegroups` in lower
 case, in the operation name, the resource type and the resource id (`/subscriptions/{sub}/resourcegroups/{rg}`), as
@@ -355,7 +357,8 @@ neither the operation nor the other destinations.
 - **Not reproduced**: the undocumented `RoleLocation`, `Stamp` and `ReleaseVersion` fields,
   `identity.authorization.evidence` (role assignments are not evaluated), and the `audit`
   category group of a subscription setting. A failed entry's `resultSignature` is `Failed.{subStatus}`, as the
-  table's columns imply; no exported failure record was found to confirm it. The storage account and Event Hubs
+  table's columns imply; no exported failure record was found to confirm it. An `Accepted` entry is exported with
+  `resultType` `Accepted`; no exported record of one was found either. The storage account and Event Hubs
   destinations are not served yet.
 
 ## Supported KQL subset
