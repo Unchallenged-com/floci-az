@@ -1,7 +1,5 @@
 package io.floci.az.compat;
 
-import com.azure.core.credential.AccessToken;
-import com.azure.core.credential.TokenCredential;
 import com.azure.cosmos.CosmosClient;
 import com.azure.cosmos.CosmosClientBuilder;
 import com.azure.cosmos.CosmosContainer;
@@ -16,7 +14,6 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
-import reactor.core.publisher.Mono;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -25,7 +22,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpResponse.BodyHandlers;
 import java.nio.charset.StandardCharsets;
-import java.time.OffsetDateTime;
 import java.util.Base64;
 import java.util.Map;
 import java.util.UUID;
@@ -36,7 +32,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * The Cosmos DB SDK, with an Entra credential, against an emulator started with
+ * The Cosmos DB SDK, with the official client-secret credential and the scope it asks for by default
+ * ({@code https://host/.default}, without the port), against an emulator started with
  * {@code parity-overrides.strict-cosmos-keys} and {@code strict-data-roles}: without a data-plane role the client
  * cannot even read the account, Cosmos DB Built-in Data Reader reads and cannot write, Data Contributor writes, no role
  * lets an Entra token create a database, and an account with {@code disableLocalAuth} refuses its key. The Java SDK
@@ -114,15 +111,6 @@ class CosmosDataRolesCompatibilityTest {
         return JSON.readTree(response.body()).get("access_token").asText();
     }
 
-    /**
-     * The SDK's credential, for the account-independent Cosmos DB scope Azure documents. The SDK asks for its endpoint's
-     * origin ({@code https://localhost:4577/.default}), and the emulator's Entra drops the port from that audience.
-     */
-    private static TokenCredential credential() {
-        return context -> Mono.fromCallable(() -> new AccessToken(token("https://cosmos.azure.com/.default"),
-                OffsetDateTime.now().plusMinutes(30)));
-    }
-
     private void arm(String method, String url, String body) throws Exception {
         HttpResponse<String> response = HTTP.send(HttpRequest.newBuilder(URI.create(url))
                 .header("Authorization", armBearer).header("Content-Type", "application/json")
@@ -140,7 +128,7 @@ class CosmosDataRolesCompatibilityTest {
     }
 
     private CosmosClient entraClient() {
-        return new CosmosClientBuilder().endpoint(httpsBase).credential(credential()).gatewayMode()
+        return new CosmosClientBuilder().endpoint(httpsBase).credential(EntraTokens.credential()).gatewayMode()
                 .endpointDiscoveryEnabled(false).buildClient();
     }
 
