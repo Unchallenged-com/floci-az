@@ -256,8 +256,11 @@ With `floci-az.parity-overrides.strict-search-keys` (on from `parity: strict`):
   `aadOrApiKey`, or it has `disableLocalAuth: true`. A service with the default `apiKeyOnly` refuses
   it with `401`, no body and `Bearer realm="Azure Cognitive Search" error="invalid_token"`, the answer
   Azure gives a token it cannot use
-- a token that passes is not validated: `strict-tokens` applies to ARM requests only, and no role
-  assignment is checked
+- a token the service takes must be one this emulator's Entra issued for search in the request's cloud
+  (`https://search.azure.com`, with or without a trailing slash), checked as
+  [ARM checks one](arm.md#token-verification) (signature, lifetime, issuer). Any other answers the same `401`
+  `invalid_token`, whose `error_description` is "Authentication token failed validation." No role assignment
+  is checked
 
 | Env var | Default | Description |
 |---|---|---|
