@@ -10,6 +10,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.util.ArrayDeque;
+import java.util.Collection;
 import java.util.Deque;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -31,7 +32,10 @@ import java.util.regex.Pattern;
  * only with its next token there. Azure also lets a new assignment take up to minutes to apply; here it applies at
  * once.</p>
  *
- * <p>It also owns the scope hierarchy the assignment listings walk ({@link #scopeAndAncestors}).</p>
+ * <p>It also owns the scope hierarchy the assignment listings walk ({@link #scopeAndAncestors}), and evaluates the
+ * grants of a service's own data-plane role system, such as Cosmos DB's {@code sqlRoleAssignments}, with the same
+ * group expansion and action matching ({@link #anyGrantAllows}): the service picks the grants whose scope covers the
+ * request, as its scopes are not ARM's.</p>
  */
 @ApplicationScoped
 public class RoleAssignmentEvaluator {
@@ -53,6 +57,27 @@ public class RoleAssignmentEvaluator {
         this.directory = directory;
         this.tenants = tenants;
         this.managementGroups = managementGroups;
+    }
+
+    /**
+     * A role a service's own data-plane role system grants: the principal or group holding it and the data actions it
+     * allows and excludes.
+     */
+    public record DataGrant(String principalId, List<String> dataActions, List<String> notDataActions) {
+    }
+
+    /**
+     * Whether {@code principalId} of {@code tenantId}, or a group it belongs to, holds one of {@code grants} that
+     * allows {@code dataAction}.
+     */
+    public boolean anyGrantAllows(String tenantId, String principalId, Collection<DataGrant> grants,
+                                  String dataAction) {
+        if (principalId == null || principalId.isBlank()) {
+            return false;
+        }
+        Set<String> principals = principalAndGroups(tenantId, principalId.toLowerCase(Locale.ROOT));
+        return grants.stream().anyMatch(grant -> principals.contains(grant.principalId().toLowerCase(Locale.ROOT))
+                && allows(grant.dataActions(), grant.notDataActions(), dataAction));
     }
 
     /**
@@ -157,8 +182,12 @@ public class RoleAssignmentEvaluator {
     }
 
     private static boolean grants(Permission permission, String dataAction) {
-        return permission.dataActions().stream().anyMatch(pattern -> matches(pattern, dataAction))
-                && permission.notDataActions().stream().noneMatch(pattern -> matches(pattern, dataAction));
+        return allows(permission.dataActions(), permission.notDataActions(), dataAction);
+    }
+
+    private static boolean allows(List<String> dataActions, List<String> notDataActions, String dataAction) {
+        return dataActions.stream().anyMatch(pattern -> matches(pattern, dataAction))
+                && notDataActions.stream().noneMatch(pattern -> matches(pattern, dataAction));
     }
 
     private static boolean matches(String pattern, String action) {

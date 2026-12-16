@@ -52,6 +52,8 @@ import java.util.UUID;
  *   PUT/GET/DELETE       .../databaseAccounts/{a}/sqlDatabases/{db}                  GET .../sqlDatabases
  *   PUT/GET/DELETE       .../sqlDatabases/{db}/containers/{c}                         GET .../containers
  *   PUT/GET              .../sqlDatabases/{db}[/containers/{c}]/throughputSettings/default
+ *   GET                  .../databaseAccounts/{a}/sqlRoleDefinitions[/{id}]          (the two built-in roles)
+ *   PUT/GET/DELETE       .../databaseAccounts/{a}/sqlRoleAssignments/{id}            GET .../sqlRoleAssignments
  *   HEAD                 /providers/Microsoft.DocumentDB/databaseAccountNames/{a}
  * </pre>
  *
@@ -113,6 +115,7 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
     private final CosmosHandler dataPlane;
     private final ArmIdentities identities;
     private final CosmosAccountKeys keys;
+    private final CosmosDataRoles roles;
     private final AzureDirectory directory;
     private final ArmResourceStore<Map<String, Object>> accounts;
     /** What database and container PUTs sent that the data plane does not keep. */
@@ -121,9 +124,10 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
     @Inject
     public CosmosArmService(EmulatorConfig config, StorageFactory storageFactory, CloudDefaults defaults,
                             CosmosHandler dataPlane, ArmIdentities identities, CosmosAccountKeys keys,
-                            AzureDirectory directory) {
+                            CosmosDataRoles roles, AzureDirectory directory) {
         this.config = config;
         this.keys = keys;
+        this.roles = roles;
         this.directory = directory;
         this.identities = identities;
         this.defaults = defaults;
@@ -229,6 +233,8 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
             case "databaseaccounts/sqldatabases/containers" -> sqlContainers(scope);
             case "databaseaccounts/sqldatabases/throughputsettings" -> databaseThroughput(scope);
             case "databaseaccounts/sqldatabases/containers/throughputsettings" -> containerThroughput(scope);
+            case "databaseaccounts/sqlroledefinitions" -> sqlRoleDefinitions(scope);
+            case "databaseaccounts/sqlroleassignments" -> sqlRoleAssignments(scope);
             default -> unknownPath(tail);
         };
     }
@@ -366,6 +372,7 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
             dataPlane.dropAccount(dataPlaneAccount(String.valueOf(account.get("name"))));
             settings.deleteAccount(dataPlaneAccount(String.valueOf(account.get("name"))));
             keys.forget(dataPlaneAccount(String.valueOf(account.get("name"))));
+            roles.forgetAccount(idOf(account));
             accounts.delete(id);
             LOG.infov("ARM: deleted Cosmos DB account {0}", idOf(account));
         }
@@ -406,6 +413,61 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
             case "regeneratekey" -> regenerateKey(req, dataAccount);
             default -> ok(Map.of("connectionStrings", connectionStrings(req, dataAccount)));
         };
+    }
+
+    // ── Data-plane roles ─────────────────────────────────────────────────────
+
+    /**
+     * {@code SqlResources_ListSqlRoleDefinitions} and {@code GetSqlRoleDefinition}: the two built-in definitions
+     * ({@link CosmosDataRoles}). Custom definitions are not served.
+     */
+    private Response sqlRoleDefinitions(Scope scope) {
+        if (!"GET".equals(scope.method())) {
+            return methodNotAllowed();
+        }
+        String accountId = idOf(scope.account());
+        if (scope.collection()) {
+            return ok(Map.of("value", CosmosDataRoles.BUILT_INS.stream()
+                    .map(builtIn -> CosmosDataRoles.definitionBody(accountId, builtIn)).toList()));
+        }
+        return CosmosDataRoles.builtIn(scope.name(1))
+                .map(builtIn -> ok(CosmosDataRoles.definitionBody(accountId, builtIn)))
+                .orElseGet(() -> notFound(scope.id(), CosmosDataRoles.DEFINITIONS));
+    }
+
+    /**
+     * {@code SqlResources_CreateUpdateSqlRoleAssignment}, {@code Get}, {@code List} and {@code Delete}: a PUT
+     * answers {@code 200} with the assignment, a delete {@code 200}, or {@code 204} when there was none.
+     */
+    private Response sqlRoleAssignments(Scope scope) {
+        String accountId = idOf(scope.account());
+        if (scope.collection()) {
+            return "GET".equals(scope.method()) ? ok(Map.of("value", roles.assignments(accountId)))
+                    : methodNotAllowed();
+        }
+        String id = scope.childId(CosmosDataRoles.ASSIGNMENTS, scope.name(1));
+        return switch (scope.method()) {
+            case "PUT" -> putSqlRoleAssignment(scope, id);
+            case "GET" -> roles.assignment(id).map(CosmosArmService::ok)
+                    .orElseGet(() -> notFound(scope.id(), CosmosDataRoles.ASSIGNMENTS));
+            case "DELETE" -> roles.deleteAssignment(id) ? Response.ok().build() : Response.noContent().build();
+            default -> methodNotAllowed();
+        };
+    }
+
+    private Response putSqlRoleAssignment(Scope scope, String id) {
+        Map<String, Object> properties = ArmJson.cast(ArmJson.parseBodyStrict(scope.req()).get("properties"));
+        String definition = ArmJson.string(properties, "roleDefinitionId", "");
+        String principal = ArmJson.string(properties, "principalId", "");
+        String assignedScope = ArmJson.string(properties, "scope", "");
+        if (definition.isEmpty() || principal.isEmpty() || assignedScope.isEmpty()) {
+            throw new Invalid("A role assignment needs properties.roleDefinitionId, properties.scope and"
+                    + " properties.principalId.");
+        }
+        if (CosmosDataRoles.builtIn(definition.substring(definition.lastIndexOf('/') + 1)).isEmpty()) {
+            throw new Invalid("The role definition '" + definition + "' is not one of the account's.");
+        }
+        return ok(roles.putAssignment(id, definition, assignedScope, principal));
     }
 
     /** {@code DatabaseAccounts_ListKeys} with the read-write keys, {@code ListReadOnlyKeys} without. */

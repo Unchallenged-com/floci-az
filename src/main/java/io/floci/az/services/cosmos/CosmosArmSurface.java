@@ -24,6 +24,8 @@ public class CosmosArmSurface implements ArmSurfaceProvider {
     static final String SQL_CONTAINERS = "databaseAccounts/sqlDatabases/containers";
     static final String SQL_DATABASE_THROUGHPUT = "databaseAccounts/sqlDatabases/throughputSettings";
     static final String SQL_CONTAINER_THROUGHPUT = "databaseAccounts/sqlDatabases/containers/throughputSettings";
+    static final String SQL_ROLE_DEFINITIONS = "databaseAccounts/sqlRoleDefinitions";
+    static final String SQL_ROLE_ASSIGNMENTS = "databaseAccounts/sqlRoleAssignments";
 
     /**
      * 3 to 50 lowercase letters, digits and hyphens: the rule azurerm validates {@code azurerm_cosmosdb_account.name}
@@ -50,7 +52,9 @@ public class CosmosArmSurface implements ArmSurfaceProvider {
             ArmResourceType.child(NAMESPACE, SQL_DATABASES),
             ArmResourceType.child(NAMESPACE, SQL_CONTAINERS),
             ArmResourceType.child(NAMESPACE, SQL_DATABASE_THROUGHPUT),
-            ArmResourceType.child(NAMESPACE, SQL_CONTAINER_THROUGHPUT))));
+            ArmResourceType.child(NAMESPACE, SQL_CONTAINER_THROUGHPUT),
+            ArmResourceType.child(NAMESPACE, SQL_ROLE_DEFINITIONS),
+            ArmResourceType.child(NAMESPACE, SQL_ROLE_ASSIGNMENTS))));
 
     @Override
     public List<ArmSurface> armSurfaces() {
