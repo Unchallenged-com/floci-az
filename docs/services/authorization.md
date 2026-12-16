@@ -13,7 +13,8 @@ management group, a subscription, a resource group and any resource.
 > `Actions` minus `NotActions`, and a refusal is `403 AuthorizationFailed`; see [ARM role checks](arm.md#role-checks),
 > and `bootstrap-owners` below for the first assignment. With `parity-overrides.strict-data-roles` (on from
 > `parity: strict`), the App Configuration data plane checks an Entra token's data role the same way, with
-> `DataActions` minus `NotDataActions`; see [App Configuration data roles](app-config.md#data-roles). Deny
+> `DataActions` minus `NotDataActions`; see [App Configuration data roles](app-config.md#data-roles), and so does the
+> Key Vault data plane for an RBAC vault; see [Key Vault data access](key-vault.md#data-access). Deny
 > assignments and conditions are not evaluated, group membership is read from the directory at each request rather
 > than from the token, and an assignment applies at once. The Cosmos DB NoSQL data plane checks its own data-plane
 > roles (`sqlRoleAssignments`), not these; see [Cosmos DB data roles](cosmos.md#data-roles).
