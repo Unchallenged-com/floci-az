@@ -199,6 +199,17 @@ class CosmosStrictKeysTest {
     }
 
     @Test
+    void anEntraTokenForTheAccountHostWithoutItsPortIsServed() {
+        // The Java SDK asks for scheme://host/.default of the endpoint: an Azure account endpoint has no port.
+        given().header("Authorization", aadToken("http://localhost")).get("/dataonly-cosmos/dbs")
+                .then().statusCode(200);
+        given().header("Authorization", aadToken("http://elsewhere.example")).get("/dataonly-cosmos/dbs")
+                .then().statusCode(401).body("code", equalTo("Unauthorized"));
+        given().header("Authorization", aadToken("https://localhost")).get("/dataonly-cosmos/dbs")
+                .then().statusCode(401).body("code", equalTo("Unauthorized"));
+    }
+
+    @Test
     void anEntraTokenForAnotherResourceOrNotSignedByTheEmulatorIsUnauthorized() {
         given().header("Authorization", aadToken("https://management.azure.com")).get("/dataonly-cosmos/dbs")
                 .then().statusCode(401).body("code", equalTo("Unauthorized"));

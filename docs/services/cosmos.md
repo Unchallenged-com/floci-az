@@ -159,7 +159,7 @@ By default the data plane serves any `Authorization` header. With `floci-az.pari
 | Authorization | Served when |
 |---|---|
 | `type=master&ver=1.0&sig=...` (URL-encoded) | One of the account's current keys signed the request, as [Access control on Azure Cosmos DB resources](https://learn.microsoft.com/en-us/rest/api/cosmos-db/access-control-on-cosmosdb-resources) builds the token; a read-only key signs only reads (GET, HEAD, a query or a query plan) |
-| `type=aad&ver=1.0&sig=<token>` | The token is one this emulator's Entra issued for `https://cosmos.azure.com` or for the account endpoint's origin, within its lifetime, in the tenant of the account's subscription (an account only the data plane has takes any tenant), and the request is a data operation. No role is checked |
+| `type=aad&ver=1.0&sig=<token>` | The token is one this emulator's Entra issued for `https://cosmos.azure.com` or for the account endpoint's origin, with or without its port (the Java SDK asks for `scheme://host/.default`, as an Azure endpoint has no port), within its lifetime, in the tenant of the account's subscription (an account only the data plane has takes any tenant), and the request is a data operation. No role is checked |
 
 An account the management plane never listed keys for is signed with the emulator key. An account whose
 `properties.disableLocalAuth` is `true` refuses every master key, as
