@@ -35,7 +35,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * The Cosmos DB SDK, with the official client-secret credential and the scope it asks for by default
  * ({@code https://host/.default}, without the port), against an emulator started with
  * {@code parity-overrides.strict-cosmos-keys} and {@code strict-data-roles}: without a data-plane role the client
- * cannot even read the account, Cosmos DB Built-in Data Reader reads and cannot write, Data Contributor writes, no role
+ * cannot even read the account, a custom role grants its own data actions, Cosmos DB Built-in Data Reader reads and
+ * cannot write, Data Contributor writes, no role
  * lets an Entra token create a database, and an account with {@code disableLocalAuth} refuses its key. The Java SDK
  * always reaches account {@code devstoreaccount1}, so that is the ARM account the roles are assigned on. Skipped when
  * the emulator serves a token whose principal holds no role (the switches are off).
@@ -151,6 +152,26 @@ class CosmosDataRolesCompatibilityTest {
 
     @Test
     @Order(2)
+    @DisplayName("a custom role definition grants its data actions: an item is read, none is created")
+    void aCustomDefinitionGrantsItsDataActions() throws Exception {
+        String definition = account + "/sqlRoleDefinitions/" + UUID.randomUUID();
+        arm("PUT", definition + API, "{\"properties\":{\"roleName\":\"item-reader\",\"type\":\"CustomRole\","
+                + "\"assignableScopes\":[\"" + account.substring(EmulatorConfig.httpBase().length()) + "\"],"
+                + "\"permissions\":[{\"dataActions\":[\"Microsoft.DocumentDB/databaseAccounts/readMetadata\","
+                + "\"Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/items/read\"]}]}}");
+        assign(definition.substring(definition.lastIndexOf('/') + 1), "/");
+        try (CosmosClient client = entraClient()) {
+            CosmosContainer orders = client.getDatabase(database).getContainer("orders");
+            assertEquals("one", orders.readItem("one", new PartitionKey("a"), Map.class).getItem().get("id"));
+            CosmosException refused = assertThrows(CosmosException.class,
+                    () -> orders.createItem(Map.of("id", "two", "pk", "a")));
+            assertEquals(403, refused.getStatusCode());
+            assertEquals(5302, refused.getSubStatusCode());
+        }
+    }
+
+    @Test
+    @Order(3)
     @DisplayName("Data Reader reads an item and cannot create one")
     void theDataReaderReadsAndCannotWrite() throws Exception {
         assign(DATA_READER, "/");
@@ -165,7 +186,7 @@ class CosmosDataRolesCompatibilityTest {
     }
 
     @Test
-    @Order(3)
+    @Order(4)
     @DisplayName("Data Contributor on the container creates an item and still cannot create a database")
     void theDataContributorWritesItemsButNoDatabase() throws Exception {
         assign(DATA_CONTRIBUTOR, "/dbs/" + database + "/colls/orders");
@@ -179,7 +200,7 @@ class CosmosDataRolesCompatibilityTest {
     }
 
     @Test
-    @Order(4)
+    @Order(5)
     @DisplayName("disableLocalAuth refuses the account key, the Entra client still reads")
     void disableLocalAuthRefusesTheKey() throws Exception {
         arm("PATCH", account + API, "{\"properties\":{\"disableLocalAuth\":true}}");

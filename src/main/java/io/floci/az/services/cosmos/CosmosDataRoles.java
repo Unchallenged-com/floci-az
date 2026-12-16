@@ -26,11 +26,13 @@ import java.util.Optional;
  * roles are distinct from Azure RBAC: an Azure role assignment grants no Cosmos DB data action.
  *
  * <p>Every account has the two built-in definitions, Cosmos DB Built-in Data Reader
- * ({@code 00000000-0000-0000-0000-000000000001}) and Data Contributor ({@code ...0002}); custom definitions are not
- * served. An assignment ({@code sqlRoleAssignments}) gives a definition to a principal or group at a scope of the
- * account: the account ({@code /} or the account's id), a database ({@code /dbs/{db}}) or a container
- * ({@code /dbs/{db}/colls/{c}}), relative or prefixed with the account's id. It covers its scope and everything
- * under it.
+ * ({@code 00000000-0000-0000-0000-000000000001}) and Data Contributor ({@code ...0002}), and the custom definitions
+ * created on it ({@code SqlResources_CreateUpdateSqlRoleDefinition}): a name, assignable scopes and data actions,
+ * wildcards included. Learn: Cosmos DB's native RBAC "doesn't support the notDataActions property", so a definition's
+ * {@code notDataActions} are kept and answered, never applied. An assignment ({@code sqlRoleAssignments}) gives a
+ * definition to a principal or group at a scope of the account: the account ({@code /} or the account's id), a
+ * database ({@code /dbs/{db}}) or a container ({@code /dbs/{db}/colls/{c}}), relative or prefixed with the account's
+ * id. It covers its scope and everything under it.
  *
  * <p>A request with an Entra token needs one data action ({@link #dataAction}) at its scope: the account for the
  * account itself and its database feed, a database for itself and its container feed, a container for itself and
@@ -91,6 +93,85 @@ public class CosmosDataRoles implements Resettable {
         return BUILT_INS.stream().filter(builtIn -> builtIn.guid().equalsIgnoreCase(guid)).findFirst();
     }
 
+    /** What a custom definition holds: its name, assignable scopes, data actions and the notDataActions it was sent. */
+    public record Custom(String roleName, List<String> assignableScopes, List<String> dataActions,
+                         List<String> notDataActions) {
+    }
+
+    /** The definitions of the account {@code accountId}, built-in first, as {@code ListSqlRoleDefinitions} answers. */
+    public synchronized List<Map<String, Object>> definitions(String accountId) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        BUILT_INS.forEach(builtIn -> out.add(definitionBody(accountId, builtIn)));
+        String prefix = key(accountId) + "/" + DEFINITIONS.toLowerCase(Locale.ROOT) + "/";
+        for (String key : store.keys()) {
+            if (key.startsWith(prefix)) {
+                store.get(key).ifPresent(stored -> out.add(customBody(stored.metadata())));
+            }
+        }
+        return out;
+    }
+
+    /** The definition {@code name} of the account {@code accountId}, built-in or custom. */
+    public synchronized Optional<Map<String, Object>> definition(String accountId, String name) {
+        Optional<BuiltIn> builtIn = builtIn(name);
+        if (builtIn.isPresent()) {
+            return Optional.of(definitionBody(accountId, builtIn.get()));
+        }
+        return store.get(key(accountId + "/" + DEFINITIONS + "/" + name)).map(stored -> customBody(stored.metadata()));
+    }
+
+    /** Creates or replaces the custom definition {@code id}; answers it. */
+    public synchronized Map<String, Object> putDefinition(String id, Custom custom) {
+        Map<String, String> fields = new LinkedHashMap<>();
+        fields.put("id", id);
+        fields.put("name", id.substring(id.lastIndexOf('/') + 1));
+        fields.put("roleName", custom.roleName());
+        fields.put("assignableScopes", String.join("\n", custom.assignableScopes()));
+        fields.put("dataActions", String.join("\n", custom.dataActions()));
+        fields.put("notDataActions", String.join("\n", custom.notDataActions()));
+        store.put(key(id), new StoredObject(key(id), new byte[0], Map.copyOf(fields), Instant.now(), null));
+        return customBody(fields);
+    }
+
+    /** Deletes the custom definition {@code id}; whether it existed. An assignment to it then grants nothing. */
+    public synchronized boolean deleteDefinition(String id) {
+        boolean existed = store.get(key(id)).isPresent();
+        store.delete(key(id));
+        return existed;
+    }
+
+    /** The data actions of the definition {@code roleDefinitionId} names on {@code accountId}; none when it is gone. */
+    private synchronized List<String> dataActions(String accountId, String roleDefinitionId) {
+        String name = roleDefinitionId.substring(roleDefinitionId.lastIndexOf('/') + 1);
+        Optional<BuiltIn> builtIn = builtIn(name);
+        if (builtIn.isPresent()) {
+            return builtIn.get().dataActions();
+        }
+        return store.get(key(accountId + "/" + DEFINITIONS + "/" + name))
+                .map(stored -> lines(stored.metadata().get("dataActions"))).orElse(List.of());
+    }
+
+    private static Map<String, Object> customBody(Map<String, String> fields) {
+        Map<String, Object> permission = new LinkedHashMap<>();
+        permission.put("dataActions", lines(fields.get("dataActions")));
+        permission.put("notDataActions", lines(fields.get("notDataActions")));
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("roleName", fields.get("roleName"));
+        properties.put("type", "CustomRole");
+        properties.put("assignableScopes", lines(fields.get("assignableScopes")));
+        properties.put("permissions", List.of(permission));
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("id", fields.get("id"));
+        body.put("name", fields.get("name"));
+        body.put("type", PREFIX + DEFINITIONS);
+        body.put("properties", properties);
+        return body;
+    }
+
+    private static List<String> lines(String joined) {
+        return joined == null || joined.isEmpty() ? List.of() : List.of(joined.split("\n"));
+    }
+
     /** A built-in definition as {@code SqlResources_GetSqlRoleDefinition} answers it under {@code accountId}. */
     static Map<String, Object> definitionBody(String accountId, BuiltIn builtIn) {
         Map<String, Object> permission = new LinkedHashMap<>();
@@ -114,6 +195,11 @@ public class CosmosDataRoles implements Resettable {
     /** The assignment {@code id} names, as {@code SqlResources_GetSqlRoleAssignment} answers it. */
     public synchronized Optional<Map<String, Object>> assignment(String id) {
         return store.get(key(id)).map(stored -> body(stored.metadata()));
+    }
+
+    /** Whether the account {@code accountId} has the definition {@code roleDefinitionId} names. */
+    public synchronized boolean hasDefinition(String accountId, String roleDefinitionId) {
+        return definition(accountId, roleDefinitionId.substring(roleDefinitionId.lastIndexOf('/') + 1)).isPresent();
     }
 
     /** The assignments of the account {@code accountId}. */
@@ -173,9 +259,8 @@ public class CosmosDataRoles implements Resettable {
         List<DataGrant> grants = new ArrayList<>();
         for (Map<String, String> assignment : stored(accountId)) {
             if (need.anyScope() || covers(relativeScope(accountId, assignment.get("scope")), need.scope())) {
-                String definition = assignment.get("roleDefinitionId");
-                builtIn(definition.substring(definition.lastIndexOf('/') + 1)).ifPresent(builtIn -> grants.add(
-                        new DataGrant(assignment.get("principalId"), builtIn.dataActions(), List.of())));
+                grants.add(new DataGrant(assignment.get("principalId"),
+                        dataActions(accountId, assignment.get("roleDefinitionId")), List.of()));
             }
         }
         return evaluator.anyGrantAllows(tenantId, principalId, grants, need.dataAction());
