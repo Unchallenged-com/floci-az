@@ -4,6 +4,7 @@ import io.floci.az.core.ArmRouter;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.cloud.ScopeSource;
 import io.floci.az.services.arm.ArmHandler;
+import io.floci.az.services.authorization.RoleAssignmentRule;
 import io.floci.az.services.managedidentity.UserAssignedIdentityRule;
 import io.floci.az.services.monitor.activitylog.ActivityLogRule;
 import io.floci.az.services.policy.evaluation.PolicyEvaluationRule;
@@ -85,20 +86,21 @@ class ArmRequestGateCoverageTest {
 
     @Test
     void theRecordingRuleRunsAheadOfTheProductionRules() {
-        assertEquals(13, gate.rules().size(), "rules: " + gate.rules());
+        assertEquals(14, gate.rules().size(), "rules: " + gate.rules());
         assertInstanceOf(RecordingArmRequestRule.class, gate.rules().getFirst());
         assertInstanceOf(TokenRule.class, gate.rules().get(1));
         assertInstanceOf(TenantMatchRule.class, gate.rules().get(2));
-        assertInstanceOf(SubscriptionRule.class, gate.rules().get(3));
-        assertInstanceOf(ActivityLogRule.class, gate.rules().get(4));
-        assertInstanceOf(ProviderRule.class, gate.rules().get(5));
-        assertInstanceOf(ResourceGroupRule.class, gate.rules().get(6));
-        assertInstanceOf(LocationRule.class, gate.rules().get(7));
-        assertInstanceOf(ResourceNameRule.class, gate.rules().get(8));
-        assertInstanceOf(GlobalNameRule.class, gate.rules().get(9));
-        assertInstanceOf(PolicyEvaluationRule.class, gate.rules().get(10));
-        assertInstanceOf(AppendedLocationRule.class, gate.rules().get(11));
-        assertInstanceOf(UserAssignedIdentityRule.class, gate.rules().get(12));
+        assertInstanceOf(RoleAssignmentRule.class, gate.rules().get(3));
+        assertInstanceOf(SubscriptionRule.class, gate.rules().get(4));
+        assertInstanceOf(ActivityLogRule.class, gate.rules().get(5));
+        assertInstanceOf(ProviderRule.class, gate.rules().get(6));
+        assertInstanceOf(ResourceGroupRule.class, gate.rules().get(7));
+        assertInstanceOf(LocationRule.class, gate.rules().get(8));
+        assertInstanceOf(ResourceNameRule.class, gate.rules().get(9));
+        assertInstanceOf(GlobalNameRule.class, gate.rules().get(10));
+        assertInstanceOf(PolicyEvaluationRule.class, gate.rules().get(11));
+        assertInstanceOf(AppendedLocationRule.class, gate.rules().get(12));
+        assertInstanceOf(UserAssignedIdentityRule.class, gate.rules().get(13));
     }
 
     // ── Requests floci-az makes to itself ───────────────────────────────────────

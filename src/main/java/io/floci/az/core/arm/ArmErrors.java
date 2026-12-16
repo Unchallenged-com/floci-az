@@ -38,6 +38,21 @@ public final class ArmErrors {
                 .build();
     }
 
+    /**
+     * {@code 403 AuthorizationFailed} for a caller whose roles do not allow {@code action} over {@code scope}, worded
+     * and headed as Azure CLI recordings of 2024 and 2025 show it ({@code x-ms-failure-cause: gateway}).
+     */
+    public static Response authorizationFailed(String client, String objectId, String action, String scope) {
+        return Response.status(403)
+                .entity(Map.of("error", Map.of("code", "AuthorizationFailed", "message", "The client '" + client
+                        + "' with object id '" + objectId + "' does not have authorization to perform action '"
+                        + action + "' over scope '" + scope + "' or the scope is invalid. If access was recently"
+                        + " granted, please refresh your credentials.")))
+                .type(MediaType.APPLICATION_JSON)
+                .header("x-ms-failure-cause", "gateway")
+                .build();
+    }
+
     public static Response notFound(String message) {
         return error(404, "ResourceNotFound", message);
     }

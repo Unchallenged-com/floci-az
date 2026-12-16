@@ -198,6 +198,8 @@ floci-az:
 | `parity-overrides.strict-storage-access` | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_ACCESS` | on from `strict` | Blob, Queue and Table refuse a request without a credential they accept: anonymous requests (Blob `401 NoAuthenticationInformation`, or `403 AuthorizationFailure` under an account that disallows public access, and Blob serves those the container's public access level allows; Table `403 AuthorizationFailure`; Queue `403 AuthenticationFailed` as Azurite answers it), a Shared Key or account SAS no current key signed and a service SAS whose signature does not match (`403 AuthenticationFailed`), and a Bearer token the emulator's Entra did not issue for storage (`401 InvalidAuthenticationInfo`); see Access checks in [Blob](blob.md#access-checks), [Queue](queue.md#access-checks) and [Table](table.md#access-checks) |
 | `parity-overrides.strict-app-config-keys` | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_APP_CONFIG_KEYS` | on from `strict` | The App Configuration data plane refuses, with `401`, a request no access key of the store signed with HMAC-SHA256 and a Bearer token the emulator's Entra did not issue for App Configuration and the store's tenant, and, with `403`, a write signed with a read-only key; see [App Configuration authentication](app-config.md#authentication) |
 | `parity-overrides.strict-data-roles` | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_DATA_ROLES` | on from `strict` | A data-plane request with an Entra token is `403` unless its principal, or a group it belongs to, holds a role at the resource or above whose data actions cover it; today the App Configuration data plane; see [App Configuration data roles](app-config.md#data-roles) |
+| `parity-overrides.strict-arm-roles` | `FLOCI_AZ_PARITY_OVERRIDES_STRICT_ARM_ROLES` | on from `strict` | An ARM request is `403 AuthorizationFailed` unless its caller, or a group it belongs to, holds a role at the request's scope or above whose actions cover it; see [Role checks](#role-checks) |
+| `services.authorization.bootstrap-owners` | `FLOCI_AZ_SERVICES_AUTHORIZATION_BOOTSTRAP_OWNERS` | none | Object ids `strict-arm-roles` lets through as an Owner at the tenant root, to make the first assignments; see [Role checks](#role-checks) |
 | `cloud.default` | `FLOCI_AZ_CLOUD_DEFAULT` | `AzureCloud` | The cloud of the default tenant and of a tenant that names none: `AzureCloud`, `AzureUSGovernment` or `AzureChinaCloud`. An unknown name fails startup. Today it changes which cloud tenants and request scopes resolve to and the default location of a new group; endpoints, token issuers, DNS suffixes and TLS names stay the public cloud's, and a startup warning says so |
 | `cloud.<name>.default-location` | `FLOCI_AZ_CLOUD_<NAME>_DEFAULT_LOCATION` | the cloud's first catalog location | The location a resource or group of that cloud gets when its request names none; see [Resource locations](#resource-locations) |
 | `tenants[n].*` | `FLOCI_AZ_TENANTS_<n>__ID`, `..._DISPLAY_NAME`, `..._DEFAULT_DOMAIN`, `..._CLOUD` | none | Extra tenants; see below |
@@ -302,7 +304,7 @@ can also be set alone to opt in piecemeal:
 |---|---|
 | `compat` (default) | Nothing a client could rely on: unknown subscriptions are registered internally on first use but not listed, ids are echoed as sent, and resource groups answer as they always have (every PUT `201`, `DELETE` `200` without cascade) |
 | `azure` | Azure's answers for the requests Azure accepts. Every parity override on: `subscription-listing`, `resource-group-semantics`, `resource-group-delete`, `location-normalize`, `tenant-scoping` |
-| `strict` | `azure` plus Azure's refusals, every `strict-*` override: `strict-subscriptions`, `strict-resource-groups`, `strict-providers`, `strict-locations`, `strict-names`, `strict-tokens`, `strict-search-keys`, `strict-storage-keys`, `strict-diagnostic-settings`, `strict-storage-access`, `strict-app-config-keys` |
+| `strict` | `azure` plus Azure's refusals, every `strict-*` override: `strict-subscriptions`, `strict-resource-groups`, `strict-providers`, `strict-locations`, `strict-names`, `strict-tokens`, `strict-search-keys`, `strict-storage-keys`, `strict-diagnostic-settings`, `strict-storage-access`, `strict-app-config-keys`, `strict-data-roles`, `strict-arm-roles` |
 
 `auth.mode` plays no part in any of this. The startup banner prints `parity: <level>` followed by every
 override set to a value its level would not give it. At the default level the line also names the
@@ -350,6 +352,63 @@ are an emulator choice, like the refusals above.
 
 Only ARM requests are checked. Data planes (Storage, Key Vault, App Configuration, ACR and others) still accept any
 Bearer token.
+
+### Role checks
+
+Under `strict-arm-roles` (on from `strict`, or set alone), an ARM request is served only when its caller holds a role
+that allows it, evaluated as Learn's [How Azure RBAC determines if a user has access to a
+resource](https://learn.microsoft.com/en-us/azure/role-based-access-control/overview#how-azure-rbac-determines-if-a-user-has-access-to-a-resource)
+describes it:
+
+- the caller is the token's `oid`; its groups, transitively, count too, read from the directory;
+- the role assignments at the request's scope or any scope above it: resource, resource group, subscription, its
+  management groups and the tenant root;
+- each role's `Actions` minus `NotActions`, `*` as a wildcard, case ignored ([Azure role
+  definitions](https://learn.microsoft.com/en-us/azure/role-based-access-control/role-definitions)). Owner, Contributor,
+  Reader, User Access Administrator and every service role (Storage Account Contributor, Key Vault Contributor and
+  the rest) are Azure's own built-in definitions.
+
+The operation is the provider namespace, the resource types the path walks through and the verb: `read` for `GET`
+and `HEAD`, `write` for `PUT` and `PATCH`, `delete`, and for a `POST` its last segment and `action`. Before any
+provider section the types are `Microsoft.Resources/subscriptions` and `resourceGroups`, and an extension resource is
+its own provider's. So `PUT .../resourcegroups/rg` is `Microsoft.Resources/subscriptions/resourcegroups/write`,
+`POST .../storageAccounts/sa/listKeys` is `Microsoft.Storage/storageAccounts/listKeys/action`, and a role assignment
+on a subnet is `Microsoft.Authorization/roleAssignments/write`.
+
+A refusal is the one Azure CLI recordings of 2024 and 2025 show, `403` with `x-ms-failure-cause: gateway`:
+
+```json
+{"error":{"code":"AuthorizationFailed","message":"The client 'user@example.com' with object id '<oid>' does not have authorization to perform action 'Microsoft.Resources/subscriptions/resourcegroups/write' over scope '/subscriptions/<sub>/resourcegroups/rg' or the scope is invalid. If access was recently granted, please refresh your credentials."}}
+```
+
+The scope is the request's path as the client spelled it; for a collection or an action, the resource or scope it is
+under (`.../storageAccounts/sa` for `listKeys`, the subscription for its resource groups). It is checked after the token and before anything else,
+so a refused request registers no subscription and writes no Activity Log entry.
+
+**Bootstrap.** With no assignment stored, nobody could make the first one. `services.authorization.bootstrap-owners`
+names principals (object ids, comma-separated) that pass as an Owner at the tenant root would; they need no stored
+assignment and none shows in the listings. In Azure the first owner comes from the subscription's creation or a Global
+Administrator's elevated access, which floci-az does not model.
+Under `parity: strict` with neither a bootstrap owner nor a stored assignment, every ARM request a client sends is
+refused: set `bootstrap-owners`, or `strict-arm-roles: false`.
+
+Emulator choices and gaps, with no Azure source to settle them:
+
+- **Not evaluated**: `GET /subscriptions`, `GET /tenants`, `GET /providers`, `GET /providers/{namespace}` and its
+  `operations`, which name no scope; and requests floci-az makes to itself, such as a template deployment's
+  resources.
+- **Listings** are evaluated like any read, at the scope they list under: listing a subscription's resource groups needs
+  `Microsoft.Resources/subscriptions/resourceGroups/read` at the subscription or above. No source says whether Azure
+  refuses such a listing or filters it to what the caller can read.
+- **The scope named for a collection or an action**: no recording shows one; the resource or scope it is under is
+  what the check uses, and the message names it.
+- **The client** in the message is the token's user name for a user, as recorded. No recording shows it for an
+  application; floci-az names its application id. A request without a token names none.
+- **Operations whose name does not follow the path**: a `POST` is always `<types>/<name>/action`. Where Azure names an
+  operation otherwise (Storage's `checknameavailability/read`), the role must allow the name built here.
+- Group membership is read from the directory at each request, where Azure reads it from the token. An assignment
+  applies at once, where Azure can take minutes. Deny assignments, conditions (ABAC) and `LinkedAuthorizationFailed`
+  (the permissions a write needs on the resources it references) are not evaluated.
 
 ### First use and strict subscriptions
 

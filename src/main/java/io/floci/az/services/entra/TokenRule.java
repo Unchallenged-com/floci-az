@@ -42,7 +42,7 @@ import java.util.stream.Stream;
 public class TokenRule implements ArmRequestRule {
 
     /** Position in the gate: first, since no later rule should act for an unauthenticated caller. */
-    public static final int ORDER = -1;
+    public static final int ORDER = -2;
 
     private static final Logger LOG = Logger.getLogger(TokenRule.class);
 

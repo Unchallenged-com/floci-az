@@ -43,8 +43,10 @@ class ArmStrictSubscriptionTest {
         public Map<String, String> getConfigOverrides() {
             return Map.ofEntries(
                 Map.entry("floci-az.parity", "strict"),
-                // StrictTokensTest covers the token check; these requests carry no token.
+                // StrictTokensTest and ArmRoleAssignmentsTest cover the token and role checks; these requests carry no
+                // token.
                 Map.entry("floci-az.parity-overrides.strict-tokens", "false"),
+                Map.entry("floci-az.parity-overrides.strict-arm-roles", "false"),
                 Map.entry("floci-az.tenants[0].id", GOV_TENANT),
                 Map.entry("floci-az.tenants[0].display-name", "Gov tenant"),
                 Map.entry("floci-az.tenants[0].default-domain", "gov.example"),
