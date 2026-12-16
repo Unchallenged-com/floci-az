@@ -171,6 +171,10 @@ floci-az:
     #                               # A data-plane request with an Entra token is 403 unless its principal, or a
     #                               # group it belongs to, holds a role at the resource or above whose data
     #                               # actions cover it (today: App Configuration)
+    # strict-arm-roles: true        # FLOCI_AZ_PARITY_OVERRIDES_STRICT_ARM_ROLES; default on from strict.
+    #                               # An ARM request is 403 AuthorizationFailed unless its caller, or a group
+    #                               # it belongs to, holds a role at the request's scope or above whose
+    #                               # actions cover it; see services.authorization.bootstrap-owners
     # strict-locations: true        # FLOCI_AZ_PARITY_OVERRIDES_STRICT_LOCATIONS; default on from strict.
     #                               # A resource PUT naming a location the cloud does not offer is
     #                               # 400 NoRegisteredProviderFound
@@ -454,7 +458,8 @@ floci-az:
       enforcement: true   # FLOCI_AZ_SERVICES_POLICY_ENFORCEMENT: evaluate assigned rules on resource writes (deny, append, audit)
       insights: true      # FLOCI_AZ_SERVICES_POLICY_INSIGHTS: Microsoft.PolicyInsights compliance states, queries, summaries and scans
     authorization:
-      enabled: true       # FLOCI_AZ_SERVICES_AUTHORIZATION_ENABLED: Microsoft.Authorization built-in role definitions and role assignments (stored, not enforced)
+      enabled: true       # FLOCI_AZ_SERVICES_AUTHORIZATION_ENABLED: Microsoft.Authorization built-in role definitions and role assignments (evaluated under parity-overrides.strict-arm-roles and strict-data-roles)
+      # bootstrap-owners: <object id>,...  # FLOCI_AZ_SERVICES_AUTHORIZATION_BOOTSTRAP_OWNERS: principals strict-arm-roles lets through as an Owner at the tenant root, to make the first assignments
     resource-graph:
       enabled: true       # FLOCI_AZ_SERVICES_RESOURCE_GRAPH_ENABLED: Microsoft.ResourceGraph queries (KQL subset) over the emulator's resources
     management-groups:

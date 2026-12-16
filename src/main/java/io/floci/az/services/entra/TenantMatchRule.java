@@ -35,7 +35,7 @@ import org.jboss.logging.Logger;
 public class TenantMatchRule implements ArmRequestRule {
 
     /** Position in the gate: after the token is verified, before anything acts for the subscription. */
-    public static final int ORDER = 0;
+    public static final int ORDER = -1;
 
     private static final Logger LOG = Logger.getLogger(TenantMatchRule.class);
 

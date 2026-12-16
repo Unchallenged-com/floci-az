@@ -7,13 +7,15 @@ Terraform provider (`azurerm_role_assignment`, `data "azurerm_role_definition"`)
 Covers Azure's **built-in role definitions** and **role assignments** at every scope: the tenant root, a
 management group, a subscription, a resource group and any resource.
 
-> **Enforced on one data plane only.** Role assignments are kept and answered the way Azure answers them.
-> ARM authorizes no request by role. With `parity-overrides.strict-data-roles` (on from `parity: strict`), the
-> App Configuration data plane checks an Entra token's data role: the assignments of the principal and of its
-> groups, transitively, at the store or a scope above it, `DataActions` minus `NotDataActions`; see
-> [App Configuration data roles](app-config.md#data-roles). Deny assignments and conditions are not evaluated,
-> group membership is read from the directory at each request rather than from the token, and an assignment
-> applies at once.
+> **Enforced behind strict switches.** Role assignments are kept and answered the way Azure answers them. With
+> `parity-overrides.strict-arm-roles` (on from `parity: strict`), ARM checks every request's caller against them:
+> the assignments of the principal and of its groups, transitively, at the request's scope or a scope above it,
+> `Actions` minus `NotActions`, and a refusal is `403 AuthorizationFailed`; see [ARM role checks](arm.md#role-checks),
+> and `bootstrap-owners` below for the first assignment. With `parity-overrides.strict-data-roles` (on from
+> `parity: strict`), the App Configuration data plane checks an Entra token's data role the same way, with
+> `DataActions` minus `NotDataActions`; see [App Configuration data roles](app-config.md#data-roles). Deny
+> assignments and conditions are not evaluated, group membership is read from the directory at each request rather
+> than from the token, and an assignment applies at once.
 
 > **HTTP-only, no Docker.** Assignments are kept in the `authorization` store, which follows the global
 > `storage.mode`, so they survive a restart in a persistent mode. They are keyed by their lowercased id.
@@ -69,6 +71,8 @@ floci-az:
   services:
     authorization:
       enabled: true   # FLOCI_AZ_SERVICES_AUTHORIZATION_ENABLED
+      # Object ids strict-arm-roles lets through as an Owner at the tenant root, with no stored assignment
+      bootstrap-owners: <object id>,...   # FLOCI_AZ_SERVICES_AUTHORIZATION_BOOTSTRAP_OWNERS
 ```
 
 ## Examples

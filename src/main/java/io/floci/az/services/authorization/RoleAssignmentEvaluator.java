@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -30,6 +31,9 @@ import java.util.regex.Pattern;
  * directory when the request is evaluated; Azure reads it from the token, so a membership change reaches a caller
  * only with its next token there. Azure also lets a new assignment take up to minutes to apply; here it applies at
  * once.</p>
+ *
+ * <p>{@link #allowsAction} evaluates a control-plane action the same way, with each role's {@code Actions} minus
+ * {@code NotActions}.</p>
  *
  * <p>It also owns the scope hierarchy the assignment listings walk ({@link #scopeAndAncestors}).</p>
  */
@@ -60,6 +64,20 @@ public class RoleAssignmentEvaluator {
      * a scope above it that allows {@code dataAction}.
      */
     public boolean allowsDataAction(String tenantId, String principalId, String resourceId, String dataAction) {
+        return holds(tenantId, principalId, resourceId,
+                permission -> allows(permission.dataActions(), permission.notDataActions(), dataAction));
+    }
+
+    /**
+     * Whether {@code principalId} of {@code tenantId}, or a group it belongs to, holds a role at {@code scopeId} or a
+     * scope above it that allows the control-plane {@code action}.
+     */
+    public boolean allowsAction(String tenantId, String principalId, String scopeId, String action) {
+        return holds(tenantId, principalId, scopeId,
+                permission -> allows(permission.actions(), permission.notActions(), action));
+    }
+
+    private boolean holds(String tenantId, String principalId, String resourceId, Predicate<Permission> allowed) {
         if (principalId == null || principalId.isBlank()) {
             return false;
         }
@@ -70,7 +88,7 @@ public class RoleAssignmentEvaluator {
             String principal = String.valueOf(props.get("principalId")).toLowerCase(Locale.ROOT);
             String at = scopeKey(String.valueOf(props.get("scope")));
             if (principals.contains(principal) && scopes.contains(qualified(at, tenantOf(assignment)))
-                    && grants(String.valueOf(props.get("roleDefinitionId")), dataAction)) {
+                    && grants(String.valueOf(props.get("roleDefinitionId")), allowed)) {
                 return true;
             }
         }
@@ -149,16 +167,17 @@ public class RoleAssignmentEvaluator {
         return out;
     }
 
-    /** Whether the role {@code roleDefinitionId} names allows {@code dataAction}, through one of its permissions. */
-    private static boolean grants(String roleDefinitionId, String dataAction) {
+    /** Whether the role {@code roleDefinitionId} names has a permission {@code allowed} accepts. */
+    private static boolean grants(String roleDefinitionId, Predicate<Permission> allowed) {
         return RoleDefinitionCatalog.guidOf(roleDefinitionId).flatMap(RoleDefinitionCatalog::byGuid)
-                .map(role -> role.permissions().stream().anyMatch(permission -> grants(permission, dataAction)))
+                .map(role -> role.permissions().stream().anyMatch(allowed))
                 .orElse(false);
     }
 
-    private static boolean grants(Permission permission, String dataAction) {
-        return permission.dataActions().stream().anyMatch(pattern -> matches(pattern, dataAction))
-                && permission.notDataActions().stream().noneMatch(pattern -> matches(pattern, dataAction));
+    /** {@code patterns} minus {@code notPatterns}: a role's actions, or its data actions, against one action. */
+    private static boolean allows(List<String> patterns, List<String> notPatterns, String action) {
+        return patterns.stream().anyMatch(pattern -> matches(pattern, action))
+                && notPatterns.stream().noneMatch(pattern -> matches(pattern, action));
     }
 
     private static boolean matches(String pattern, String action) {

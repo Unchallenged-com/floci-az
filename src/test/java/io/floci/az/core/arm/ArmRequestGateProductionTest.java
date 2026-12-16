@@ -1,5 +1,6 @@
 package io.floci.az.core.arm;
 
+import io.floci.az.services.authorization.RoleAssignmentRule;
 import io.floci.az.services.managedidentity.UserAssignedIdentityRule;
 import io.floci.az.services.monitor.activitylog.ActivityLogRule;
 import io.floci.az.services.policy.evaluation.PolicyEvaluationRule;
@@ -24,10 +25,10 @@ class ArmRequestGateProductionTest {
 
     @Test
     void theProductionRulesRunInTheirDeclaredOrder() {
-        List<Class<?>> expected = List.of(TokenRule.class, TenantMatchRule.class, SubscriptionRule.class, ActivityLogRule.class, ProviderRule.class,
+        List<Class<?>> expected = List.of(TokenRule.class, TenantMatchRule.class, RoleAssignmentRule.class, SubscriptionRule.class, ActivityLogRule.class, ProviderRule.class,
             ResourceGroupRule.class, LocationRule.class, ResourceNameRule.class, GlobalNameRule.class,
             PolicyEvaluationRule.class, AppendedLocationRule.class, UserAssignedIdentityRule.class);
-        List<Integer> orders = List.of(TokenRule.ORDER, TenantMatchRule.ORDER, SubscriptionRule.ORDER, ActivityLogRule.ORDER, ProviderRule.ORDER,
+        List<Integer> orders = List.of(TokenRule.ORDER, TenantMatchRule.ORDER, RoleAssignmentRule.ORDER, SubscriptionRule.ORDER, ActivityLogRule.ORDER, ProviderRule.ORDER,
             ResourceGroupRule.ORDER, LocationRule.ORDER, ResourceNameRule.ORDER, GlobalNameRule.ORDER,
             PolicyEvaluationRule.ORDER, AppendedLocationRule.ORDER, UserAssignedIdentityRule.ORDER);
         List<ArmRequestRule> rules = gate.rules();

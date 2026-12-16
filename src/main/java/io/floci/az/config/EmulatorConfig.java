@@ -264,6 +264,17 @@ public interface EmulatorConfig extends FlociCoreConfig {
     }
 
     /**
+     * Whether an ARM request is served only when its caller, or a group it belongs to, holds a role at the request's
+     * scope or a scope above it whose actions cover the request's operation; otherwise it is
+     * {@code 403 AuthorizationFailed}. The principals of {@code services.authorization.bootstrap-owners} are let
+     * through as an Owner at the tenant root would be. On from {@code parity: strict};
+     * {@code parity-overrides.strict-arm-roles} overrides it either way.
+     */
+    default boolean strictArmRoles() {
+        return parityOverrides().strictArmRoles().orElse(parity().includes(ParityLevel.STRICT));
+    }
+
+    /**
      * {@code floci-az.parity-overrides}: each switch is unset by default and then follows {@link #parity()}.
      * Later phases add their own switches here.
      */
@@ -318,6 +329,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         /** Default: on from {@code parity: strict}. Read through {@link EmulatorConfig#strictDataRoles()}. */
         Optional<Boolean> strictDataRoles();
+
+        /** Default: on from {@code parity: strict}. Read through {@link EmulatorConfig#strictArmRoles()}. */
+        Optional<Boolean> strictArmRoles();
     }
 
     /** The cloud a tenant lives in when nothing else names one. */
@@ -714,6 +728,12 @@ public interface EmulatorConfig extends FlociCoreConfig {
     interface AuthorizationConfig {
         @WithDefault("true")
         boolean enabled();
+
+        /**
+         * Object ids of principals that {@code parity-overrides.strict-arm-roles} lets through as an Owner at the
+         * tenant root would be, without a stored assignment: someone has to make the first one. Empty by default.
+         */
+        Optional<List<String>> bootstrapOwners();
     }
 
     /**

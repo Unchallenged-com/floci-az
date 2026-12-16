@@ -44,7 +44,8 @@ class ParityConfigTest {
         Map.entry("strict-diagnostic-settings", ParityLevel.STRICT),
         Map.entry("strict-storage-access", ParityLevel.STRICT),
         Map.entry("strict-app-config-keys", ParityLevel.STRICT),
-        Map.entry("strict-data-roles", ParityLevel.STRICT));
+        Map.entry("strict-data-roles", ParityLevel.STRICT),
+        Map.entry("strict-arm-roles", ParityLevel.STRICT));
 
     private record Override(String name, Predicate<EmulatorConfig> resolver) {
     }
@@ -66,7 +67,8 @@ class ParityConfigTest {
         new Override("strict-diagnostic-settings", EmulatorConfig::strictDiagnosticSettings),
         new Override("strict-storage-access", EmulatorConfig::strictStorageAccess),
         new Override("strict-app-config-keys", EmulatorConfig::strictAppConfigKeys),
-        new Override("strict-data-roles", EmulatorConfig::strictDataRoles));
+        new Override("strict-data-roles", EmulatorConfig::strictDataRoles),
+        new Override("strict-arm-roles", EmulatorConfig::strictArmRoles));
 
     private static EmulatorConfig config(ParityLevel level, Map<String, Boolean> explicit, String authMode) {
         return config(level, explicit, authMode, false);
@@ -105,6 +107,7 @@ class ParityConfigTest {
         when(overrides.strictStorageAccess()).thenReturn(Optional.ofNullable(explicit.get("strict-storage-access")));
         when(overrides.strictAppConfigKeys()).thenReturn(Optional.ofNullable(explicit.get("strict-app-config-keys")));
         when(overrides.strictDataRoles()).thenReturn(Optional.ofNullable(explicit.get("strict-data-roles")));
+        when(overrides.strictArmRoles()).thenReturn(Optional.ofNullable(explicit.get("strict-arm-roles")));
         return config;
     }
 
