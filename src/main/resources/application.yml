@@ -162,6 +162,11 @@ floci-az:
     #                               # not match or that does not grant the operation, and a Bearer token the
     #                               # emulator's Entra did not issue for storage. An ARM storage account that
     #                               # leaves allowBlobPublicAccess unset counts as false (Azure's default)
+    # strict-app-config-keys: true  # FLOCI_AZ_PARITY_OVERRIDES_STRICT_APP_CONFIG_KEYS; default on from strict.
+    #                               # The App Configuration data plane is 401 for a request no access key of the
+    #                               # store signed (HMAC-SHA256) and for an Entra token the emulator did not issue
+    #                               # for App Configuration and the store's tenant; 403 for a write signed with a
+    #                               # read-only key
     # strict-locations: true        # FLOCI_AZ_PARITY_OVERRIDES_STRICT_LOCATIONS; default on from strict.
     #                               # A resource PUT naming a location the cloud does not offer is
     #                               # 400 NoRegisteredProviderFound

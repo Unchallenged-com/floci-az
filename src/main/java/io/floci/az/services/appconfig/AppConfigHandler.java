@@ -79,14 +79,17 @@ public class AppConfigHandler implements AzureServiceHandler, Resettable {
     private final EmulatorConfig config;
     /** The {@code Microsoft.AppConfiguration} management plane. */
     private final AppConfigArmService arm;
+    /** The data plane's caller check. */
+    private final AppConfigAccess access;
 
     @Inject
     public AppConfigHandler(StorageFactory factory, SyncTokens syncTokens, EmulatorConfig config,
-                            AppConfigArmService arm) {
+                            AppConfigArmService arm, AppConfigAccess access) {
         this.config = config;
         this.store = factory.create("appconfig");
         this.syncTokens = syncTokens;
         this.arm = arm;
+        this.access = access;
     }
 
     @Override
@@ -120,6 +123,10 @@ public class AppConfigHandler implements AzureServiceHandler, Resettable {
         // Only a request that passed the ARM request gate reaches the management plane.
         if (req.armCall() != null && ArmPaths.hasProvider("/" + path, AppConfigArmSurface.NAMESPACE)) {
             return arm.handle(req);
+        }
+        Optional<Response> refusal = access.refusal(req, req.accountName());
+        if (refusal.isPresent()) {
+            return refusal.get();
         }
 
         if (path.startsWith("kv/")) {
