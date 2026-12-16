@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
@@ -145,6 +146,60 @@ class CosmosDataRolesTest {
                         PREFIX + "sqlDatabases/containers/*",
                         PREFIX + "sqlDatabases/containers/items/*"));
         given().get(account("defs") + "/sqlRoleDefinitions/" + UUID.randomUUID() + API).then().statusCode(404);
+    }
+
+    /** Creates custom definition {@code name} on the account with {@code dataActions}; answers its ARM id. */
+    private static String define(String accountName, String name, String... dataActions) {
+        String id = account(accountName) + "/sqlRoleDefinitions/" + name;
+        given().contentType("application/json")
+                .body("{\"properties\": {\"roleName\": \"" + name + "\", \"type\": \"CustomRole\","
+                        + " \"assignableScopes\": [\"" + account(accountName) + "/\"],"
+                        + " \"permissions\": [{\"dataActions\": [\"" + String.join("\", \"", dataActions) + "\"]}]}}")
+                .put(id + API).then().statusCode(200);
+        return id;
+    }
+
+    @Test
+    void aCustomDefinitionIsCreatedReadListedAndDeleted() {
+        // The shapes of SqlResources_CreateUpdateSqlRoleDefinition, and of the definition a 2025 recording reads back:
+        // the account's id without the trailing slash it was sent with, and notDataActions empty when not sent.
+        createAccount("custom");
+        String id = define("custom", "reader-of-items", PREFIX + "sqlDatabases/containers/items/read");
+
+        given().get(id + API).then().statusCode(200)
+                .body("id", equalTo(id))
+                .body("name", equalTo("reader-of-items"))
+                .body("type", equalTo("Microsoft.DocumentDB/databaseAccounts/sqlRoleDefinitions"))
+                .body("properties.roleName", equalTo("reader-of-items"))
+                .body("properties.type", equalTo("CustomRole"))
+                .body("properties.assignableScopes", contains(account("custom")))
+                .body("properties.permissions[0].dataActions", contains(PREFIX + "sqlDatabases/containers/items/read"))
+                .body("properties.permissions[0].notDataActions", hasSize(0));
+        given().get(account("custom") + "/sqlRoleDefinitions" + API).then().statusCode(200)
+                .body("value.name", containsInAnyOrder(DATA_READER, DATA_CONTRIBUTOR, "reader-of-items"));
+
+        given().delete(id + API).then().statusCode(200);
+        given().get(id + API).then().statusCode(404);
+        given().delete(id + API).then().statusCode(204);
+        given().get(account("custom") + "/sqlRoleDefinitions" + API).then().statusCode(200).body("value", hasSize(2));
+    }
+
+    @Test
+    void aCustomDefinitionGrantsItsDataActionsAndNoOthers() {
+        createAccount("customroles");
+        String id = define("customroles", "item-reader", PREFIX + "readMetadata",
+                PREFIX + "sqlDatabases/containers/items/read");
+        String assignment = account("customroles") + "/sqlRoleAssignments/" + UUID.randomUUID();
+        given().contentType("application/json")
+                .body("{\"properties\": {\"roleDefinitionId\": \"" + id + "\", \"scope\": \"/\","
+                        + " \"principalId\": \"" + principal + "\"}}")
+                .put(assignment + API).then().statusCode(200);
+
+        item().get("/customroles-cosmos/dbs/shop/colls/orders/docs/one").then().statusCode(200);
+        item().body("{\"id\":\"two\",\"pk\":\"a\"}").post("/customroles-cosmos/dbs/shop/colls/orders/docs")
+                .then().statusCode(403).header("x-ms-substatus", "5302")
+                .body("message", equalTo(blocked("customroles", "sqlDatabases/containers/items/create",
+                        "/dbs/shop/colls/orders")));
     }
 
     @Test

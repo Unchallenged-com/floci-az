@@ -52,7 +52,7 @@ import java.util.UUID;
  *   PUT/GET/DELETE       .../databaseAccounts/{a}/sqlDatabases/{db}                  GET .../sqlDatabases
  *   PUT/GET/DELETE       .../sqlDatabases/{db}/containers/{c}                         GET .../containers
  *   PUT/GET              .../sqlDatabases/{db}[/containers/{c}]/throughputSettings/default
- *   GET                  .../databaseAccounts/{a}/sqlRoleDefinitions[/{id}]          (the two built-in roles)
+ *   PUT/GET/DELETE       .../databaseAccounts/{a}/sqlRoleDefinitions/{id}            GET .../sqlRoleDefinitions
  *   PUT/GET/DELETE       .../databaseAccounts/{a}/sqlRoleAssignments/{id}            GET .../sqlRoleAssignments
  *   HEAD                 /providers/Microsoft.DocumentDB/databaseAccountNames/{a}
  * </pre>
@@ -418,21 +418,64 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
     // ── Data-plane roles ─────────────────────────────────────────────────────
 
     /**
-     * {@code SqlResources_ListSqlRoleDefinitions} and {@code GetSqlRoleDefinition}: the two built-in definitions
-     * ({@link CosmosDataRoles}). Custom definitions are not served.
+     * {@code SqlResources_ListSqlRoleDefinitions}, {@code Get}, {@code CreateUpdate} and {@code Delete}: the two
+     * built-in definitions and the account's custom ones ({@link CosmosDataRoles}). A PUT answers {@code 200} with the
+     * definition, a delete {@code 200}, or {@code 204} when there was none. The built-in definitions are neither
+     * replaced nor deleted.
      */
     private Response sqlRoleDefinitions(Scope scope) {
-        if (!"GET".equals(scope.method())) {
-            return methodNotAllowed();
-        }
         String accountId = idOf(scope.account());
         if (scope.collection()) {
-            return ok(Map.of("value", CosmosDataRoles.BUILT_INS.stream()
-                    .map(builtIn -> CosmosDataRoles.definitionBody(accountId, builtIn)).toList()));
+            return "GET".equals(scope.method()) ? ok(Map.of("value", roles.definitions(accountId)))
+                    : methodNotAllowed();
         }
-        return CosmosDataRoles.builtIn(scope.name(1))
-                .map(builtIn -> ok(CosmosDataRoles.definitionBody(accountId, builtIn)))
-                .orElseGet(() -> notFound(scope.id(), CosmosDataRoles.DEFINITIONS));
+        String name = scope.name(1);
+        if (!"GET".equals(scope.method()) && CosmosDataRoles.builtIn(name).isPresent()) {
+            return methodNotAllowed();
+        }
+        String id = scope.childId(CosmosDataRoles.DEFINITIONS, name);
+        return switch (scope.method()) {
+            case "PUT" -> ok(roles.putDefinition(id, customDefinition(scope)));
+            case "GET" -> roles.definition(accountId, name).map(CosmosArmService::ok)
+                    .orElseGet(() -> notFound(scope.id(), CosmosDataRoles.DEFINITIONS));
+            case "DELETE" -> roles.deleteDefinition(id) ? Response.ok().build() : Response.noContent().build();
+            default -> methodNotAllowed();
+        };
+    }
+
+    /**
+     * The custom definition a PUT sends: {@code properties.roleName}, {@code assignableScopes} (a trailing slash
+     * dropped, as a 2025 recording answers the account's id sent with one) and the data actions of
+     * {@code permissions}.
+     */
+    private static CosmosDataRoles.Custom customDefinition(Scope scope) {
+        Map<String, Object> properties = ArmJson.cast(ArmJson.parseBodyStrict(scope.req()).get("properties"));
+        String roleName = ArmJson.string(properties, "roleName", "");
+        List<String> assignableScopes = strings(properties.get("assignableScopes")).stream()
+                .map(assignable -> assignable.length() > 1 && assignable.endsWith("/")
+                        ? assignable.substring(0, assignable.length() - 1) : assignable)
+                .toList();
+        List<String> dataActions = new ArrayList<>();
+        List<String> notDataActions = new ArrayList<>();
+        if (properties.get("permissions") instanceof List<?> permissions) {
+            for (Object permission : permissions) {
+                dataActions.addAll(strings(ArmJson.cast(permission).get("dataActions")));
+                notDataActions.addAll(strings(ArmJson.cast(permission).get("notDataActions")));
+            }
+        }
+        if (roleName.isEmpty() || assignableScopes.isEmpty() || dataActions.isEmpty()) {
+            throw new Invalid("A role definition needs properties.roleName, properties.assignableScopes and the"
+                    + " dataActions of properties.permissions.");
+        }
+        return new CosmosDataRoles.Custom(roleName, assignableScopes, dataActions, notDataActions);
+    }
+
+    private static List<String> strings(Object values) {
+        List<String> out = new ArrayList<>();
+        if (values instanceof List<?> list) {
+            list.stream().filter(Objects::nonNull).map(String::valueOf).forEach(out::add);
+        }
+        return out;
     }
 
     /**
@@ -464,7 +507,7 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
             throw new Invalid("A role assignment needs properties.roleDefinitionId, properties.scope and"
                     + " properties.principalId.");
         }
-        if (CosmosDataRoles.builtIn(definition.substring(definition.lastIndexOf('/') + 1)).isEmpty()) {
+        if (!roles.hasDefinition(idOf(scope.account()), definition)) {
             throw new Invalid("The role definition '" + definition + "' is not one of the account's.");
         }
         return ok(roles.putAssignment(id, definition, assignedScope, principal));

@@ -77,7 +77,7 @@ Default endpoint: `http://localhost:4577/devstoreaccount1-cosmos`
 | List accounts in a resource group or a subscription | `databaseAccounts` |
 | Keys, read-only keys, connection strings | `databaseAccounts/{account}/listKeys`, `readonlykeys`, `listConnectionStrings` |
 | Regenerate a key (`keyKind`: `primary`, `secondary`, `primaryReadonly`, `secondaryReadonly`) | `databaseAccounts/{account}/regenerateKey` |
-| Get, list the built-in data-plane role definitions | `databaseAccounts/{account}/sqlRoleDefinitions[/{id}]` |
+| Create or replace, get, list, delete a data-plane role definition | `databaseAccounts/{account}/sqlRoleDefinitions[/{id}]` |
 | Create or replace, get, list, delete a data-plane role assignment | `databaseAccounts/{account}/sqlRoleAssignments[/{id}]` |
 | Create, get, list, delete a SQL database | `databaseAccounts/{account}/sqlDatabases[/{db}]` |
 | Create or replace, get, list, delete a SQL container | `databaseAccounts/{account}/sqlDatabases/{db}/containers[/{c}]` |
@@ -210,6 +210,12 @@ definitions, under `sqlRoleDefinitions`:
 | Cosmos DB Built-in Data Reader | `00000000-0000-0000-0000-000000000001` | `readMetadata`, `sqlDatabases/containers/items/read`, `sqlDatabases/containers/executeQuery`, `sqlDatabases/containers/readChangeFeed` |
 | Cosmos DB Built-in Data Contributor | `00000000-0000-0000-0000-000000000002` | `readMetadata`, `sqlDatabases/containers/*`, `sqlDatabases/containers/items/*` |
 
+A custom definition (`sqlRoleDefinitions/{id}`, `properties.roleName`, `type` `CustomRole`, `assignableScopes` and
+`permissions[].dataActions`, wildcards included) adds its own data actions. A PUT answers `200` with it, a DELETE `200`,
+or `204` when there was none; the built-in ones are neither replaced nor deleted (`405`). It answers an assignable
+scope without the trailing slash it was sent with, and `notDataActions` as sent (`[]` when not sent), never applied:
+Cosmos DB's RBAC "doesn't support the notDataActions property".
+
 A role assignment (`sqlRoleAssignments/{id}`, `properties.roleDefinitionId`, `scope` and `principalId`) gives one to
 a principal or a group at the account (`/` or the account's id), a database (`/dbs/{db}`) or a container
 (`/dbs/{db}/colls/{c}`), relative or prefixed with the account's id; it covers what is under its scope. A PUT
@@ -240,9 +246,10 @@ Master keys are not roles: a request signed with one is not checked.
 
 How it departs from Azure:
 
-- Custom role definitions are not served: a PUT on `sqlRoleDefinitions` answers `405`, and an assignment must name
-  one of the two built-in definitions (`400` otherwise, in the emulator's words, as are the other assignment
-  refusals). An assignment applies at once and keeps its scope as sent.
+- An assignment must name one of the account's definitions (`400` otherwise, in the emulator's words, as are the
+  other assignment and definition refusals). An assignment applies at once and keeps its scope as sent; its scope is
+  not checked against the definition's assignable scopes. Deleting a definition leaves its assignments, which then
+  grant nothing: what Azure does there is not documented.
 - Learn names no action for reading an item feed without a query, patching an item or a transactional batch: they
   need `executeQuery`, `items/replace` and `items/create`. With the built-in roles only a read-only batch is answered
   differently from Azure, which may check each operation.
