@@ -16,6 +16,7 @@ import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.cloud.CloudSuffix;
+import io.floci.az.core.directory.AzureDirectory;
 import io.floci.az.services.cosmos.CosmosHandler.ContainerWrite;
 import io.floci.az.services.cosmos.CosmosHandler.Refusal;
 import io.floci.az.services.managedidentity.ArmIdentities;
@@ -112,15 +113,18 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
     private final CosmosHandler dataPlane;
     private final ArmIdentities identities;
     private final CosmosAccountKeys keys;
+    private final AzureDirectory directory;
     private final ArmResourceStore<Map<String, Object>> accounts;
     /** What database and container PUTs sent that the data plane does not keep. */
     private final ChildSettings settings;
 
     @Inject
     public CosmosArmService(EmulatorConfig config, StorageFactory storageFactory, CloudDefaults defaults,
-                            CosmosHandler dataPlane, ArmIdentities identities, CosmosAccountKeys keys) {
+                            CosmosHandler dataPlane, ArmIdentities identities, CosmosAccountKeys keys,
+                            AzureDirectory directory) {
         this.config = config;
         this.keys = keys;
+        this.directory = directory;
         this.identities = identities;
         this.defaults = defaults;
         this.dataPlane = dataPlane;
@@ -262,6 +266,27 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
     }
 
     // ── Accounts ─────────────────────────────────────────────────────────────
+
+    /**
+     * What the data plane checks of an ARM account: its id, the tenant of its subscription, and whether
+     * {@code disableLocalAuth} is set.
+     */
+    public record AccountAccess(String id, String tenantId, boolean localAuthDisabled) {
+    }
+
+    /** The settings of the ARM account served as {@code dataAccount}; empty for an account only the data plane has. */
+    public Optional<AccountAccess> accountAccess(String dataAccount) {
+        return accounts.all().stream().map(ArmResourceStore.Stored::value)
+                .filter(account -> dataPlaneAccount(String.valueOf(account.get("name"))).equals(dataAccount))
+                .findFirst()
+                .map(account -> {
+                    String id = idOf(account);
+                    String subscription = ArmResourceId.parse(id).map(ArmResourceId::subscriptionId).orElse("");
+                    boolean disabled = Boolean.TRUE.equals(ArmJson.cast(account.get("properties"))
+                            .get("disableLocalAuth"));
+                    return new AccountAccess(id, directory.tenantOfSubscription(subscription), disabled);
+                });
+    }
 
     /**
      * {@code DatabaseAccounts_CreateOrUpdate}: the body replaces the account; its creation time and instance id stay.
