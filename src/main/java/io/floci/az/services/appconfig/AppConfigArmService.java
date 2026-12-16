@@ -15,6 +15,7 @@ import io.floci.az.core.arm.StoreIndexSource;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.core.cloud.CloudProfile;
+import io.floci.az.core.directory.AzureDirectory;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -75,13 +76,15 @@ public class AppConfigArmService implements StoreIndexSource, Resettable {
     private final EmulatorConfig config;
     private final CloudDefaults defaults;
     private final AppConfigHandler dataPlane;
+    private final AzureDirectory directory;
     private final ArmResourceStore<Map<String, Object>> stores;
     private final SecureRandom random = new SecureRandom();
 
     @Inject
     public AppConfigArmService(EmulatorConfig config, StorageFactory storageFactory, CloudDefaults defaults,
-                               AppConfigHandler dataPlane) {
+                               AppConfigHandler dataPlane, AzureDirectory directory) {
         this.config = config;
+        this.directory = directory;
         this.defaults = defaults;
         this.dataPlane = dataPlane;
         this.stores = ArmResourceStore.create(storageFactory, STORE, TYPE, documentType(),
@@ -379,6 +382,25 @@ public class AppConfigArmService implements StoreIndexSource, Resettable {
     private static Map<String, Object> sku(Object sent) {
         Object name = ArmJson.cast(sent).get("name");
         return Map.of("name", name == null ? "free" : name.toString().toLowerCase(Locale.ROOT));
+    }
+
+    // ── For the data plane's caller check ────────────────────────────────────
+
+    /** The access keys of the store whose data-plane account is {@code account}; none for an account with no store. */
+    public synchronized List<Map<String, Object>> dataPlaneKeys(String account) {
+        return storeOf(account).map(AppConfigArmService::keys).orElse(List.of());
+    }
+
+    /** The tenant of the subscription holding the store whose data-plane account is {@code account}. */
+    public synchronized Optional<String> dataPlaneTenant(String account) {
+        return storeOf(account).map(store -> directory.tenantOfSubscription(
+                ArmResourceId.parse(idOf(store)).map(ArmResourceId::subscriptionId).orElse("")));
+    }
+
+    private Optional<Map<String, Object>> storeOf(String account) {
+        return stores.all().stream().map(ArmResourceStore.Stored::value)
+                .filter(store -> dataPlaneAccount(String.valueOf(store.get("name"))).equals(account))
+                .findFirst();
     }
 
     // ── Resource index, reset ────────────────────────────────────────────────

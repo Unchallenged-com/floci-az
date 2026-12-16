@@ -229,6 +229,16 @@ public interface EmulatorConfig {
     }
 
     /**
+     * Whether the App Configuration data plane checks its caller: an HMAC-SHA256 request must be signed by one of the
+     * store's access keys, a read-only key for a read only, and a Bearer token must be one this emulator issued for
+     * App Configuration and the store's tenant. On from {@code parity: strict};
+     * {@code parity-overrides.strict-app-config-keys} overrides it either way.
+     */
+    default boolean strictAppConfigKeys() {
+        return parityOverrides().strictAppConfigKeys().orElse(parity().includes(ParityLevel.STRICT));
+    }
+
+    /**
      * {@code floci-az.parity-overrides}: each switch is unset by default and then follows {@link #parity()}.
      * Later phases add their own switches here.
      */
@@ -277,6 +287,9 @@ public interface EmulatorConfig {
 
         /** Default: on from {@code parity: strict}. Read through {@link EmulatorConfig#strictStorageAccess()}. */
         Optional<Boolean> strictStorageAccess();
+
+        /** Default: on from {@code parity: strict}. Read through {@link EmulatorConfig#strictAppConfigKeys()}. */
+        Optional<Boolean> strictAppConfigKeys();
     }
 
     /** The cloud a tenant lives in when nothing else names one. */

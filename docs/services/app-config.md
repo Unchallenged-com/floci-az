@@ -42,7 +42,7 @@ in the emulator.
 
 !!! note "Out of scope (future work)"
     Dedicated `Check*` HEAD operations with full header parity, problem+json bodies on every non-404
-    error path, snapshot retention/expiry enforcement, and the OAuth (AAD) auth flow.
+    error path, snapshot retention/expiry enforcement, and Entra RBAC roles (`App Configuration Data Reader`/`Owner`).
 
 ## Management plane (Microsoft.AppConfiguration)
 
@@ -70,6 +70,37 @@ How it departs from Azure:
 - A key's value is 256 random bits, base64; Azure does not document the format. A `regenerateKey` naming an id the
   store does not have is `400 BadRequest`, in the emulator's words.
 - Replicas, private endpoints, snapshots and key-values through ARM are not served.
+
+## Authentication
+
+By default the data plane serves any request, signed or not. With `parity-overrides.strict-app-config-keys` (on
+from `parity: strict`) a request is served only when:
+
+- it is signed with the HMAC-SHA256 scheme of Learn's "Azure App Configuration REST API - HMAC authentication" by
+  one of the store's current access keys (`Credential` is the key's id, `SignedHeaders` includes `x-ms-date` or
+  `Date`, `host` and `x-ms-content-sha256`, the date is within 15 minutes); or
+- it carries a Bearer token the emulator's Entra issued for `https://appconfig.azure.com` or `https://azconfig.io`
+  (their national counterparts in the other clouds), in the tenant of the store's subscription. No role is checked.
+
+The refusals are Learn's, with no body:
+
+| Request | Answer |
+|---|---|
+| No `Authorization`, or another scheme | `401`, `WWW-Authenticate: HMAC-SHA256, Bearer` |
+| A missing `Credential`, `SignedHeaders` or `Signature` | `401`, `error_description="<name> is required"` |
+| A required header not signed, or a signed header not sent | `401`, `"<header> is required as a signed header"`, `"Signed request header '<header>' is not provided"` |
+| A date that does not parse, or more than 15 minutes away | `401`, `"Invalid access token date"`, `"The access token has expired"` |
+| A key id the store does not have (another store's, a regenerated store's after `disableLocalAuth`) | `401`, `"Invalid Credential"` |
+| A signature no current key value gives | `401`, `"Invalid Signature"` |
+| A write signed with a read-only key | `403` |
+| A token not issued by the emulator for App Configuration | `401`, `WWW-Authenticate: HMAC-SHA256, Bearer error="invalid_token", error_description="Authorization token failed validation"` |
+| A token of another tenant | `401`, the same header with Learn's wrong-issuer description |
+
+The HMAC `WWW-Authenticate` reads `HMAC-SHA256 error="invalid_token" error_description="...", Bearer`.
+
+Gaps: `x-ms-content-sha256` is checked as a signed header, not against the body (Learn names no refusal for a
+mismatch); a data-plane account with no `configurationStores` resource has no keys, so only a Bearer token reaches
+it; the per-store audience `https://{store}.azconfig.io` is not accepted.
 
 ## Endpoint
 
