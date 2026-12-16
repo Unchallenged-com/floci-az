@@ -110,7 +110,77 @@ Otherwise the request answers `401` with the same challenge and
 
 The code, the `AKV10000` message and the challenge are those of a recorded Azure answer; the `AKV10032` message is
 the one the Azure SDKs' Key Vault troubleshooting guide quotes. Azure gives the other refusals codes of their own,
-which are not documented. No access policy or role assignment is checked.
+which are not documented.
+
+## Data access
+
+Under `parity-overrides.strict-data-roles` (on from `parity: strict`), a vault request whose token `strict-tokens`
+accepted is served only when the vault's permission model allows its caller the operation. The model is the vault's
+`enableRbacAuthorization`: `true` uses Azure RBAC and ignores the access policies; `false`, or no value, uses the
+access policies, as Learn's "Plan for Azure RBAC as the default access control model in Key Vault" says of vaults
+created before API version 2026-02-01. A Managed HSM, whose local RBAC is its own role system, is not checked.
+
+**Azure RBAC.** The caller is the token's `oid`, with the groups it belongs to, transitively; the role assignments at
+the secret, key or certificate (`{vault id}/secrets/{name}`), the vault or any scope above it count, with each role's
+`DataActions` minus `NotDataActions`, as [authorization](authorization.md) evaluates them. A refusal is the answer
+Azure SDK error reports of 2024 and 2025 show whole:
+
+```json
+{"error":{"code":"Forbidden","message":"Caller is not authorized to perform action on resource.\r\nIf role assignments, deny assignments or role definitions were changed recently, please observe propagation time.\r\nCaller: appid={appid};oid={oid};iss={iss}\r\nAction: 'Microsoft.KeyVault/vaults/secrets/getSecret/action'\r\nResource: '{vault id, lowercase}/secrets/{name, lowercase}'\r\nAssignment: (not found)\r\nDenyAssignmentId: null\r\nDecisionReason: null \r\nVault: {vault name};location={location}\r\n","innererror":{"code":"ForbiddenByRbac"}}}
+```
+
+The resource is the vault for a listing or a restore, and the object otherwise.
+
+**Access policies.** The vault's entries of the token's tenant (`tid`) whose `objectId` is the caller or one of its
+groups count; an entry with an `applicationId` counts only for a token of that application (`appid`, or `azp`), as
+the 2026-05-15 specification describes it ("Application ID of the client making request on behalf of a principal").
+`all` grants every permission of its kind. A refusal is the answer error reports of 2024 to 2026 show:
+
+```json
+{"error":{"code":"Forbidden","message":"The user, group or application 'appid={appid};oid={oid};iss={iss}' does not have secrets get permission on key vault '{vault name};location={location}'. For help resolving this issue, please see https://go.microsoft.com/fwlink/?linkid=2125287","innererror":{"code":"AccessDenied"}}}
+```
+
+| Operation | Data action (`Microsoft.KeyVault/vaults/...`) | Access policy permission |
+|---|---|---|
+| List secrets, a secret's versions | `secrets/readMetadata/action` | secrets `list` |
+| Get a secret (any version) | `secrets/getSecret/action` | secrets `get` |
+| Set a secret | `secrets/setSecret/action` | secrets `set` |
+| Update a secret's attributes | `secrets/update/action` | secrets `set` |
+| Delete, back up, restore | `secrets/delete`, `secrets/backup/action`, `secrets/restore/action` | `delete`, `backup`, `restore` |
+| List or get deleted secrets | `secrets/readMetadata/action` (inferred) | `list`, `get` |
+| Recover, purge a deleted secret | `secrets/recover/action`, `secrets/purge/action` | `recover`, `purge` |
+| List keys, a key's versions; get a key or its attestation | `keys/read` | keys `list`, `get` |
+| Create, import, update, delete a key | `keys/create/action`, `keys/import/action`, `keys/update/action`, `keys/delete` | `create`, `import`, `update`, `delete` |
+| Back up, restore, recover, purge, rotate a key | `keys/{operation}/action` | the operation's name |
+| Encrypt, decrypt, sign, verify, wrap, unwrap, release | `keys/encrypt/action` ... `keys/wrap/action`, `keys/unwrap/action`, `keys/release/action` | `encrypt` ... `wrapKey`, `unwrapKey`, `release` |
+| Get, set a key's rotation policy | `keyrotationpolicies/read`, `keyrotationpolicies/write` | `getrotationpolicy`, `setrotationpolicy` |
+| List or get deleted keys | `keys/read` (inferred) | `list`, `get` |
+| List certificates and versions; get a certificate, its policy, its pending operation | `certificates/read` | certificates `list`, `get` |
+| Create, import, merge; update a certificate, its policy, its pending operation; delete | `certificates/create/action`, `certificates/import/action`, `certificates/update/action`, `certificates/delete` | `create`, `import`, `update`, `delete` |
+| Back up, restore, recover, purge a certificate | `certificates/{operation}/action` | the operation's name |
+| Certificate contacts | `certificatecontacts/write` (inferred for a read) | `managecontacts` |
+| Certificate issuers: get, set, delete | `certificatecas/read`, `certificatecas/write`, `certificatecas/delete` | `getissuers` or `manageissuers`, `setissuers`, `deleteissuers` or `manageissuers` |
+| List or get deleted certificates | `certificates/read` (inferred) | `get` or `list` |
+
+The access policy permissions are those the data-plane REST reference names for each operation; for the rotation
+policy, Learn's key rotation page names `Get Rotation Policy` and `Set Rotation Policy` where the specification names
+`keys/get` and `keys/update`, and the page is followed. The data actions are those Learn's "Azure permissions for
+Security" describes for each operation, confirmed by recorded refusals for `getSecret`, `readMetadata` (List
+Secrets), `setSecret`, `keys/create` and `certificates/read`.
+
+Emulator choices and gaps, with no source to settle them:
+
+- **Inferred actions**: Learn names no data action for reading deleted objects, Get Key Attestation or reading the
+  certificate contacts; the table's inferred entries are used.
+- **`AccessDenied` or `ForbiddenByPolicy`**: access policy refusals are recorded with either inner code; those
+  without `numgroups` in the caller, as floci-az's tokens have no groups claim, all show `AccessDenied`.
+- **`Assignment` and `DecisionReason`**: always `(not found)` and `null`, as recorded for a caller without a role; no
+  record shows a role that covers the vault but not the action.
+- **A vault with no `Microsoft.KeyVault/vaults` resource** answers the RBAC refusal: no role can be assigned at it.
+  Its resource is `/providers/Microsoft.KeyVault/vaults/{name}` and its location empty.
+- **The default model of a new vault**: from API version 2026-02-01 a new vault without `enableRbacAuthorization` is
+  an RBAC vault on Azure; floci-az stores no value and answers by access policies.
+- Group membership is read from the directory at each request; an assignment or an access policy applies at once.
 
 ## Management plane
 

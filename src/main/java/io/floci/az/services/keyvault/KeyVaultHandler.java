@@ -45,16 +45,18 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
     private final EmulatorConfig config;
     private final KeyVaultArmService armService;
     private final KeyVaultTokenGate tokenGate;
+    private final KeyVaultDataAccess dataAccess;
     private final KeyVaultKeys keys;
     private final KeyVaultCertificates certificates;
 
     @Inject
     public KeyVaultHandler(StorageFactory factory, EmulatorConfig config, KeyVaultArmService armService,
-                           KeyVaultTokenGate tokenGate) {
+                           KeyVaultTokenGate tokenGate, KeyVaultDataAccess dataAccess) {
         this.store = factory.create("keyvault");
         this.config = config;
         this.armService = armService;
         this.tokenGate = tokenGate;
+        this.dataAccess = dataAccess;
         this.keys = new KeyVaultKeys(store);
         this.certificates = new KeyVaultCertificates(store);
     }
@@ -126,6 +128,12 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
         Optional<Response> refused = tokenGate.refusal(req, hsm, tenant, challenge);
         if (refused.isPresent()) {
             return refused.get();
+        }
+        if (!hsm) {
+            Optional<Response> forbidden = dataAccess.refusal(req, account, routePath);
+            if (forbidden.isPresent()) {
+                return forbidden.get();
+            }
         }
 
         // Root probe — azurerm provider polls this to confirm the vault is reachable.

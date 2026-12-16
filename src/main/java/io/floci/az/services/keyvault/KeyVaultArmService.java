@@ -55,8 +55,9 @@ import java.util.stream.Stream;
  * were kept in memory before, so there are no older entries to read.
  *
  * <p>The data plane does not otherwise consult these records: it serves any vault name it is addressed by. The
- * two readers are the Key Vault fallback at the ARM base URL ({@link #defaultDataPlaneAccount()}) and the bearer
- * challenge's tenant lookup ({@link #dataPlaneTenant(String, boolean)}).
+ * readers are the Key Vault fallback at the ARM base URL ({@link #defaultDataPlaneAccount()}), the bearer
+ * challenge's tenant lookup ({@link #dataPlaneTenant(String, boolean)}) and the permission checks
+ * ({@link #dataPlaneVault(String)}).
  *
  * <p>Deleting a vault with {@code enableSoftDelete} leaves a record in a third store, which {@code Vaults_GetDeleted},
  * {@code Vaults_ListDeleted} and {@code Vaults_PurgeDeleted} serve. azurerm purges that record on destroy with default
@@ -716,6 +717,20 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
             .map(document -> ArmJson.string(ArmJson.cast(document.get("properties")), "tenantId", null))
             .filter(tenant -> !tenant.isBlank() && SAFE_TENANT_ID.matcher(tenant).matches())
             .orElse(directory.defaultTenantId());
+    }
+
+    /**
+     * The vault document of the vault {@code account} names, matched ignoring case as the two planes spell the name;
+     * empty when no {@code Microsoft.KeyVault/vaults} resource has that name. Read by the data plane's permission
+     * checks ({@link KeyVaultDataAccess}).
+     */
+    public Optional<Map<String, Object>> dataPlaneVault(String account) {
+        if (account == null || account.isEmpty()) {
+            return Optional.empty();
+        }
+        return names.owner(CloudCatalog.forNameOrPublic(CloudCatalog.PUBLIC_CLOUD), CloudSuffix.KEYVAULT, account)
+            .flatMap(vaults::get)
+            .map(Stored::value);
     }
 
     // ── StoreIndexSource ────────────────────────────────────────────
