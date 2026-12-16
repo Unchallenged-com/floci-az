@@ -38,7 +38,11 @@ import java.util.Set;
  * <p>An Entra token must be signed by this emulator, within its lifetime, and issued for
  * {@code https://cosmos.azure.com} (the SDKs' default scope) or for the account's own endpoint origin, which the SDKs
  * ask for first (the Java SDK without the port), by the tenant of the account's subscription when the account is
- * an ARM resource. Resource tokens are refused: the emulator serves no users or permissions to issue them.
+ * an ARM resource. Resource tokens are refused: the emulator serves no users or permissions to issue them. A refused
+ * Entra token answers {@code 401} with the sub-status of the check it failed, as the SDKs' {@code SubStatusCodes}
+ * name them: {@code 5003} ({@code AadTokenInvalidFormat}), {@code 5004} ({@code AadTokenInvalidSignature}),
+ * {@code 5005} ({@code AadTokenNotYetValid}), {@code 5006} ({@code AadTokenExpired}), {@code 5007}
+ * ({@code AadTokenInvalidIssuer}) or {@code 5008} ({@code AadTokenInvalidAudience}); the messages are the emulator's.
  *
  * <p>What locks an account down to Entra ID, as Learn's "Connect to Azure Cosmos DB for NoSQL using role-based access
  * control and Microsoft Entra ID" and "Troubleshoot forbidden exceptions" describe it, with the messages of the
@@ -152,7 +156,7 @@ public class CosmosAccess {
         Optional<TokenValidator.Rejection> rejection = tokens.validate(authorization,
                 aud -> audienceAccepted(aud, endpointOrigin));
         if (rejection.isPresent()) {
-            return refuse(req, rejection.get().message());
+            return refuse(req, 401, "Unauthorized", subStatus(rejection.get().check()), rejection.get().message());
         }
         String tokenTenant = TokenTenantHint.of(authorization).orElse("");
         if (settings.isPresent() && !settings.get().tenantId().equalsIgnoreCase(tokenTenant)) {
@@ -165,6 +169,22 @@ public class CosmosAccess {
         }
         return config.strictDataRoles() ? roleRefusal(req, account, authorization, tokenTenant, settings)
                 : Optional.empty();
+    }
+
+    /**
+     * The sub-status of a refused Entra token: the SDKs' {@code SubStatusCodes} for the check it failed, in the range
+     * they list for {@code 401} user-side token errors.
+     */
+    private static int subStatus(TokenValidator.Check check) {
+        return switch (check) {
+            case HEADER -> 5000;
+            case FORMAT -> 5003;
+            case SIGNATURE -> 5004;
+            case NOT_YET_VALID -> 5005;
+            case EXPIRED -> 5006;
+            case ISSUER -> 5007;
+            case AUDIENCE -> 5008;
+        };
     }
 
     /** {@code strict-data-roles}: the token's principal must hold the data action the request needs. */

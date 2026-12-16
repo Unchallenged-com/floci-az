@@ -1,10 +1,12 @@
 package io.floci.az.services.cosmos;
 
 import io.floci.az.services.entra.EntraStore;
+import io.floci.az.services.entra.TokenIssuer;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -13,6 +15,7 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
@@ -215,6 +218,38 @@ class CosmosStrictKeysTest {
                 .then().statusCode(401).body("code", equalTo("Unauthorized"));
         given().header("Authorization", URLEncoder.encode("type=aad&ver=1.0&sig=not.a.token", StandardCharsets.UTF_8))
                 .get("/dataonly-cosmos/dbs").then().statusCode(401).body("code", equalTo("Unauthorized"));
+    }
+
+    @Inject
+    TokenIssuer issuer;
+
+    /** A token for Cosmos DB signed by the emulator, living {@code lifetimeSeconds} from now, with {@code claims}. */
+    private String cosmosToken(long lifetimeSeconds, Map<String, Object> claims) {
+        return issuer.issue(new TokenIssuer.TokenSpec(TENANT, "http://localhost/" + TENANT + "/v2.0",
+                "https://cosmos.azure.com", "sub", "oid", EntraStore.DEV_CLIENT_ID, null, "2.0", "app",
+                lifetimeSeconds), claims);
+    }
+
+    private static String aad(String token) {
+        return URLEncoder.encode("type=aad&ver=1.0&sig=" + token, StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void aRefusedEntraTokenCarriesTheSubStatusOfTheCheckItFailed() {
+        // The SDKs' SubStatusCodes, 401 user-side token errors.
+        String valid = cosmosToken(3600, Map.of());
+        String tampered = valid.substring(0, valid.lastIndexOf('.') + 1)
+                + (valid.endsWith("A") ? "B" : "A") + valid.substring(valid.lastIndexOf('.') + 2);
+        Map<String, String> subStatuses = Map.of(
+                aad("not.a.token"), "5003",
+                aad(tampered), "5004",
+                aad(cosmosToken(3600, Map.of("nbf", Instant.now().plusSeconds(3600).getEpochSecond()))), "5005",
+                aad(cosmosToken(-3600, Map.of())), "5006",
+                aadToken("https://management.azure.com"), "5008");
+        subStatuses.forEach((authorization, subStatus) -> given().header("Authorization", authorization)
+                .get("/dataonly-cosmos/dbs").then().statusCode(401).body("code", equalTo("Unauthorized"))
+                .header("x-ms-substatus", subStatus));
+        given().header("Authorization", aad(valid)).get("/dataonly-cosmos/dbs").then().statusCode(200);
     }
 
     @Test
