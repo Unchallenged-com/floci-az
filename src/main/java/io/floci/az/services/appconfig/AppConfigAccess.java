@@ -2,10 +2,12 @@ package io.floci.az.services.appconfig;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.auth.BearerClaims;
 import io.floci.az.core.auth.TokenTenantHint;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.cloud.CloudSuffix;
+import io.floci.az.services.authorization.RoleAssignmentEvaluator;
 import io.floci.az.services.entra.TokenValidator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -47,7 +49,15 @@ import java.util.Set;
  * checked as a signed header, not against the body: Learn names no refusal for a body that does not match it.
  *
  * <p>A token is accepted for {@code https://appconfig.azure.com} or {@code https://azconfig.io} in the public cloud
- * (and their national counterparts), the audiences Learn and the SDKs ask for. No role is checked.
+ * (and their national counterparts), the audiences Learn and the SDKs ask for.
+ *
+ * <p>With {@code parity-overrides.strict-data-roles}, a token's principal must also hold a role at the store or a
+ * scope above it whose data actions cover the request, as Learn's "Authorization in Azure App Configuration" (Microsoft
+ * Entra ID) lists them: {@code keyValues/read}, {@code keyValues/write}, {@code keyValues/delete},
+ * {@code snapshots/read}, {@code snapshots/write} and {@code snapshots/archive/action}, which App Configuration Data
+ * Reader ({@code *}{@code /read}) and Data Owner ({@code *}{@code /read}, {@code write}, {@code delete},
+ * {@code action}) grant. The refusal is that page's {@code 403 Forbidden}, which shows no body, so none is sent.
+ * Learn names no action for a lock, which changes a key-value: it is {@code keyValues/write} here.
  */
 @ApplicationScoped
 public class AppConfigAccess {
@@ -68,6 +78,7 @@ public class AppConfigAccess {
                     .appendLiteral(" GMT").toFormatter(Locale.US).withZone(ZoneOffset.UTC));
     private static final List<String> REQUIRED_PARAMETERS = List.of("Credential", "SignedHeaders", "Signature");
     private static final Set<String> READS = Set.of("GET", "HEAD");
+    private static final String DATA_ACTION_PREFIX = "Microsoft.AppConfiguration/configurationStores/";
     private static final String TOKEN_FAILED = "Authorization token failed validation";
     private static final String WRONG_ISSUER = "The access token is from the wrong issuer. It must match the AD tenant"
             + " associated with the subscription to which the configuration store belongs. If you just transferred"
@@ -81,12 +92,15 @@ public class AppConfigAccess {
     private final EmulatorConfig config;
     private final AppConfigArmService stores;
     private final TokenValidator tokens;
+    private final RoleAssignmentEvaluator roles;
 
     @Inject
-    public AppConfigAccess(EmulatorConfig config, AppConfigArmService stores, TokenValidator tokens) {
+    public AppConfigAccess(EmulatorConfig config, AppConfigArmService stores, TokenValidator tokens,
+                           RoleAssignmentEvaluator roles) {
         this.config = config;
         this.stores = stores;
         this.tokens = tokens;
+        this.roles = roles;
     }
 
     /** The refusal for a data-plane request of {@code account}, or empty when it may be served. */
@@ -169,7 +183,42 @@ public class AppConfigAccess {
         if (tenant.isPresent() && !tenant.get().equalsIgnoreCase(tokenTenant)) {
             return bearerInvalid(req, WRONG_ISSUER, "the token's tenant is not the store's");
         }
+        return config.strictDataRoles() ? roleRefusal(req, account, authorization, tokenTenant) : Optional.empty();
+    }
+
+    /** {@code strict-data-roles}: the token's principal must hold the request's data action on the store. */
+    private Optional<Response> roleRefusal(AzureRequest req, String account, String authorization, String tenant) {
+        String dataAction = dataAction(req);
+        String principal = BearerClaims.parse(authorization).oid();
+        Optional<String> store = stores.dataPlaneStoreId(account);
+        if (store.isEmpty() || !roles.allowsDataAction(tenant, principal, store.get(), dataAction)) {
+            LOG.infov("Refused {0} /{1}: {2} holds no role allowing {3} on {4}"
+                            + " (floci-az.parity-overrides.strict-data-roles is on)", req.method(), req.resourcePath(),
+                    principal, dataAction, store.orElse("a store with no Microsoft.AppConfiguration resource"));
+            return Optional.of(Response.status(403).build());
+        }
         return Optional.empty();
+    }
+
+    /** The data action a request needs: its resource from the path's first segment, its verb from the method. */
+    static String dataAction(AzureRequest req) {
+        String path = req.resourcePath() == null ? "" : req.resourcePath();
+        String first = path.split("[/?]", 2)[0];
+        String method = req.method().toUpperCase(Locale.ROOT);
+        if (first.equals("snapshots") || first.equals("operations")) {
+            String verb = switch (method) {
+                case "GET", "HEAD" -> "read";
+                case "PATCH" -> "archive/action";
+                default -> "write";
+            };
+            return DATA_ACTION_PREFIX + "snapshots/" + verb;
+        }
+        String verb = switch (method) {
+            case "GET", "HEAD" -> "read";
+            case "DELETE" -> first.equals("locks") ? "write" : "delete";
+            default -> "write";
+        };
+        return DATA_ACTION_PREFIX + "keyValues/" + verb;
     }
 
     private static Set<String> audiences(CloudProfile cloud) {

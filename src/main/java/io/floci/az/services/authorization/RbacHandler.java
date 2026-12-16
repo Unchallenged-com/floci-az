@@ -21,8 +21,6 @@ import io.floci.az.services.authorization.RoleDefinitionCatalog.Permission;
 import io.floci.az.services.authorization.RoleDefinitionCatalog.RoleDefinition;
 import io.floci.az.services.entra.DirectoryReader;
 import io.floci.az.services.managedidentity.ManagedIdentityStore;
-import io.floci.az.services.managementgroups.ManagementGroupStore;
-import io.floci.az.services.managementgroups.ManagementGroupStore.Group;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -33,7 +31,6 @@ import org.jboss.logging.Logger;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -45,7 +42,8 @@ import java.util.regex.Pattern;
 /**
  * Azure role-based access control under {@code Microsoft.Authorization}: Azure's built-in role definitions, read-only,
  * and the role assignments clients create, at any scope from the tenant root to a resource. Assignments are stored and
- * answered as Azure answers them; nothing evaluates them, so they grant and deny nothing.
+ * answered as Azure answers them. ARM grants and denies nothing by them; {@link RoleAssignmentEvaluator} evaluates them
+ * for the data planes that check roles.
  *
  * <p>The contract is the one clients pin, assignments at {@code 2022-04-01} and definitions at
  * {@code 2022-05-01-preview} (azurerm, the az CLI and azure-mgmt-authorization all send that pair). Where the
@@ -67,17 +65,6 @@ public class RbacHandler implements AzureServiceHandler, Resettable, ResourceGro
     private static final String PERMISSION_CONDITION_VERSION = "2022-05-01-preview";
     private static final Pattern FILTER_EQUALS = Pattern.compile("(\\w+)\\s+eq\\s+'([^']*)'", Pattern.CASE_INSENSITIVE);
     private static final Pattern ASSIGNED_TO = Pattern.compile("assignedTo\\('([^']*)'\\)", Pattern.CASE_INSENSITIVE);
-    private static final Pattern SUBSCRIPTION_SCOPE = Pattern.compile("subscriptions/([^/]+)(?:/.*)?");
-    private static final Pattern MANAGEMENT_GROUP_SCOPE =
-            Pattern.compile("providers/microsoft\\.management/managementgroups/([^/]+)(?:/.*)?");
-    private static final String MANAGEMENT_GROUP_PREFIX = "providers/microsoft.management/managementgroups/";
-    /**
-     * Internal: the tenant an assignment at a management group or the tenant root was made in. floci-az keeps one
-     * management-group hierarchy per tenant, and those scopes' ids do not name the tenant. Never answered.
-     */
-    private static final String TENANT_KEY = "_tenant";
-    private static final Pattern GUID_AFTER_DEFINITIONS =
-            Pattern.compile("(?i).*/roleDefinitions/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/?");
     /** An assignment's properties, in the order Azure writes them; every one is present, absent ones as null. */
     private static final List<String> ASSIGNMENT_PROPERTIES = List.of("roleDefinitionId", "principalId",
             "principalType", "scope", "condition", "conditionVersion", "createdOn", "updatedOn", "createdBy",
@@ -90,12 +77,12 @@ public class RbacHandler implements AzureServiceHandler, Resettable, ResourceGro
     private final ArmTypeRegistry types;
     private final Instance<ArmRouter> router;
     private final AzureDirectory tenants;
-    private final ManagementGroupStore managementGroups;
+    private final RoleAssignmentEvaluator evaluator;
 
     @Inject
     public RbacHandler(EmulatorConfig config, RoleAssignmentStore assignments, DirectoryReader directory,
                        ManagedIdentityStore identities, ArmTypeRegistry types, Instance<ArmRouter> router,
-                       AzureDirectory tenants, ManagementGroupStore managementGroups) {
+                       AzureDirectory tenants, RoleAssignmentEvaluator evaluator) {
         this.config = config;
         this.assignments = assignments;
         this.directory = directory;
@@ -103,7 +90,7 @@ public class RbacHandler implements AzureServiceHandler, Resettable, ResourceGro
         this.types = types;
         this.router = router;
         this.tenants = tenants;
-        this.managementGroups = managementGroups;
+        this.evaluator = evaluator;
     }
 
     @Override
@@ -296,7 +283,7 @@ public class RbacHandler implements AzureServiceHandler, Resettable, ResourceGro
         if (principalId == null || principalId.isBlank()) {
             return ArmErrors.error(400, "InvalidRequestContent", "The role assignment must name a principalId.");
         }
-        Optional<String> roleGuid = roleGuid(roleDefinitionId);
+        Optional<String> roleGuid = RoleDefinitionCatalog.guidOf(roleDefinitionId);
         if (roleGuid.flatMap(RoleDefinitionCatalog::byGuid).isEmpty()) {
             // The status and code Azure answers here are not in the spec, the RBAC docs or the SDKs.
             return ArmErrors.error(400, "RoleDefinitionDoesNotExist",
@@ -335,7 +322,7 @@ public class RbacHandler implements AzureServiceHandler, Resettable, ResourceGro
             body.put("name", path.name());
             body.put("properties", properties);
             if (path.scopeKind() == ScopeKind.TENANT || path.scopeKind() == ScopeKind.MANAGEMENT_GROUP) {
-                body.put(TENANT_KEY, callerTenantId(req));
+                body.put(RoleAssignmentStore.TENANT_KEY, callerTenantId(req));
             }
             assignments.put(body);
             return json(existing.isEmpty() ? 201 : 200, complete(body));
@@ -360,12 +347,12 @@ public class RbacHandler implements AzureServiceHandler, Resettable, ResourceGro
         // same id would otherwise move the assignment into its own hierarchy.
         boolean tenantBound = path.scopeKind() == ScopeKind.TENANT || path.scopeKind() == ScopeKind.MANAGEMENT_GROUP;
         if (existing.isPresent() && tenantBound) {
-            String recorded = existing.get().get(TENANT_KEY) instanceof String t ? t : tenants.defaultTenantId();
+            String recorded = evaluator.tenantOf(existing.get());
             if (!recorded.equalsIgnoreCase(callerTenant)) {
                 return updateNotPermitted();
             }
         }
-        String scopeKey = qualified(path.scopeKey(), callerTenant);
+        String scopeKey = RoleAssignmentEvaluator.qualified(path.scopeKey(), callerTenant);
         for (Map<String, Object> other : assignments.all()) {
             if (String.valueOf(other.get("id")).equalsIgnoreCase(id)) {
                 continue;
@@ -374,11 +361,12 @@ public class RbacHandler implements AzureServiceHandler, Resettable, ResourceGro
                 return updateNotPermitted();
             }
             Map<String, Object> props = propertiesOf(other);
-            String otherTenant = other.get(TENANT_KEY) instanceof String t ? t : tenants.defaultTenantId();
+            String otherTenant = evaluator.tenantOf(other);
             String otherScope = stripLeadingSlash(String.valueOf(props.get("scope")).toLowerCase(Locale.ROOT));
             if (principalId.equalsIgnoreCase(String.valueOf(props.get("principalId")))
-                    && scopeKey.equals(qualified(otherScope, otherTenant))
-                    && roleGuid(String.valueOf(props.get("roleDefinitionId"))).map(roleGuid::equalsIgnoreCase)
+                    && scopeKey.equals(RoleAssignmentEvaluator.qualified(otherScope, otherTenant))
+                    && RoleDefinitionCatalog.guidOf(String.valueOf(props.get("roleDefinitionId")))
+                            .map(roleGuid::equalsIgnoreCase)
                             .orElse(false)) {
                 return ArmErrors.error(409, "RoleAssignmentExists", "The role assignment already exists.");
             }
@@ -469,15 +457,15 @@ public class RbacHandler implements AzureServiceHandler, Resettable, ResourceGro
         }
         String scope = path.scopeKey();
         String callerTenant = callerTenantId(req);
-        Set<String> scopeAndAbove = scopeAndAncestors(scope, callerTenant);
-        String qualifiedScope = qualified(scope, callerTenant);
+        Set<String> scopeAndAbove = evaluator.scopeAndAncestors(scope, callerTenant);
+        String qualifiedScope = RoleAssignmentEvaluator.qualified(scope, callerTenant);
         List<Map<String, Object>> value = new ArrayList<>();
         for (Map<String, Object> assignment : assignments.all()) {
             Map<String, Object> props = propertiesOf(assignment);
             String at = stripLeadingSlash(String.valueOf(props.get("scope")).toLowerCase(Locale.ROOT));
-            String atTenant = assignment.get(TENANT_KEY) instanceof String t ? t : tenants.defaultTenantId();
-            boolean atOrAbove = scopeAndAbove.contains(qualified(at, atTenant));
-            boolean below = !atOrAbove && scopeAndAncestors(at, atTenant).contains(qualifiedScope);
+            String atTenant = evaluator.tenantOf(assignment);
+            boolean atOrAbove = scopeAndAbove.contains(RoleAssignmentEvaluator.qualified(at, atTenant));
+            boolean below = !atOrAbove && evaluator.scopeAndAncestors(at, atTenant).contains(qualifiedScope);
             if (!(atOrAbove || (!atScope && below))) {
                 continue;
             }
@@ -487,51 +475,6 @@ public class RbacHandler implements AzureServiceHandler, Resettable, ResourceGro
             value.add(complete(assignment));
         }
         return json(200, Map.of("value", value));
-    }
-
-    /**
-     * {@code scopeKey} and every scope above it, lowercased and without a leading slash: its parent paths (a resource's
-     * group and subscription), the subscription's management group and that group's ancestors, and the tenant root.
-     * A subscription that was never placed sits under the tenant root group. Management groups and the tenant root are
-     * {@link #qualified} with their tenant, since each tenant has its own hierarchy and those ids do not name it: the
-     * tenant is the subscription's own for a subscription scope, and {@code scopeTenant} for the rest.
-     */
-    private Set<String> scopeAndAncestors(String scopeKey, String scopeTenant) {
-        Set<String> out = new LinkedHashSet<>();
-        String tenant = scopeTenant;
-        String group = null;
-        Matcher subscription = SUBSCRIPTION_SCOPE.matcher(scopeKey);
-        Matcher managementGroup = MANAGEMENT_GROUP_SCOPE.matcher(scopeKey);
-        if (subscription.matches()) {
-            tenant = tenants.tenantOfSubscription(subscription.group(1));
-            group = managementGroups.parentOf(tenant, subscription.group(1)).name();
-            StringBuilder prefix = new StringBuilder();
-            for (String segment : scopeKey.split("/")) {
-                if (!prefix.isEmpty()) {
-                    prefix.append('/');
-                }
-                out.add(prefix.append(segment).toString());
-            }
-        } else if (managementGroup.matches()) {
-            group = managementGroup.group(1);
-        }
-        out.add(qualified("", tenant));
-        if (group != null) {
-            out.add(qualified(MANAGEMENT_GROUP_PREFIX + group.toLowerCase(Locale.ROOT), tenant));
-            for (Group ancestor : managementGroups.ancestors(tenant, group)) {
-                out.add(qualified(MANAGEMENT_GROUP_PREFIX + ancestor.name().toLowerCase(Locale.ROOT), tenant));
-            }
-        }
-        return out;
-    }
-
-    /**
-     * A scope key as {@link #scopeAndAncestors} compares it: a management group or the tenant root carries its tenant
-     * ({@code {tenant}|{key}}); any other scope is unique across tenants as it is.
-     */
-    private static String qualified(String scopeKey, String tenant) {
-        boolean tenantBound = scopeKey.isEmpty() || MANAGEMENT_GROUP_SCOPE.matcher(scopeKey).matches();
-        return tenantBound ? tenant.toLowerCase(Locale.ROOT) + "|" + scopeKey : scopeKey;
     }
 
     /** The directory a principal on this scope is looked up in: the tenant that owns the scope's subscription. */
@@ -566,11 +509,6 @@ public class RbacHandler implements AzureServiceHandler, Resettable, ResourceGro
         body.put("name", assignment.get("name"));
         body.put("properties", properties);
         return body;
-    }
-
-    private static Optional<String> roleGuid(String roleDefinitionId) {
-        Matcher m = GUID_AFTER_DEFINITIONS.matcher(roleDefinitionId);
-        return m.matches() ? Optional.of(m.group(1)) : Optional.empty();
     }
 
     private static Map<String, Object> propertiesOf(Map<String, Object> resource) {

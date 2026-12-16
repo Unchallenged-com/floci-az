@@ -397,6 +397,11 @@ public class AppConfigArmService implements StoreIndexSource, Resettable {
                 ArmResourceId.parse(idOf(store)).map(ArmResourceId::subscriptionId).orElse("")));
     }
 
+    /** The ARM id of the store whose data-plane account is {@code account}: the scope its data roles are held at. */
+    public synchronized Optional<String> dataPlaneStoreId(String account) {
+        return storeOf(account).map(AppConfigArmService::idOf);
+    }
+
     private Optional<Map<String, Object>> storeOf(String account) {
         return stores.all().stream().map(ArmResourceStore.Stored::value)
                 .filter(store -> dataPlaneAccount(String.valueOf(store.get("name"))).equals(account))
