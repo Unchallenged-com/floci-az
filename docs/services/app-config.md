@@ -44,6 +44,33 @@ in the emulator.
     Dedicated `Check*` HEAD operations with full header parity, problem+json bodies on every non-404
     error path, snapshot retention/expiry enforcement, and the OAuth (AAD) auth flow.
 
+## Management plane (Microsoft.AppConfiguration)
+
+`az appconfig create`, `az appconfig credential list` and `regenerate`, the azurerm resource
+`azurerm_app_configuration` and the management SDKs reach floci-az's ARM endpoint:
+
+| Operation | Path under `/subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.AppConfiguration` |
+|---|---|
+| Create or update, get, update (PATCH), delete a store | `configurationStores/{store}` |
+| List stores in a resource group or a subscription | `configurationStores` |
+| List the access keys | `configurationStores/{store}/listKeys` |
+| Regenerate an access key (`{"id": "<key id>"}`) | `configurationStores/{store}/regenerateKey` |
+
+A store is the data-plane account of its name lowercase: its `endpoint` is `http://localhost:4577/{store}-appconfig`
+as the caller reached floci-az, and its key-values are that account's. A store has two read-write keys (`Primary`,
+`Secondary`) and two read-only keys (`Primary Read Only`, `Secondary Read Only`), each with its connection string
+(`Endpoint=...;Id=...;Secret=...`). `regenerateKey` gives the key a new value and keeps its id. As in Azure,
+`disableLocalAuth: true` deletes the keys (`listKeys` answers none), and setting it back to `false` makes four new ones.
+
+How it departs from Azure:
+
+- Every write finishes before the response: the body already reads `Succeeded` and no polling header is sent.
+- Deleting a store deletes it and its key-values at once: there is no soft delete, so no deleted store to recover
+  or purge.
+- A key's value is 256 random bits, base64; Azure does not document the format. A `regenerateKey` naming an id the
+  store does not have is `400 BadRequest`, in the emulator's words.
+- Replicas, private endpoints, snapshots and key-values through ARM are not served.
+
 ## Endpoint
 
 ```
