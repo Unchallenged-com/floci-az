@@ -168,7 +168,9 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
             String origin = endpoint.substring(0, endpoint.indexOf('/', endpoint.indexOf("//") + 2));
             Optional<CosmosAccess.Refusal> refusal = access.refusal(req, req.accountName(), origin);
             if (refusal.isPresent()) {
-                return errorResponse(401, "Unauthorized", refusal.get().message());
+                Response refused = errorResponse(refusal.get().status(), refusal.get().code(), refusal.get().message());
+                return refusal.get().subStatus() == 0 ? refused : Response.fromResponse(refused)
+                        .header("x-ms-substatus", String.valueOf(refusal.get().subStatus())).build();
             }
         }
 

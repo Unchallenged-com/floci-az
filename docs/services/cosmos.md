@@ -159,22 +159,40 @@ By default the data plane serves any `Authorization` header. With `floci-az.pari
 | Authorization | Served when |
 |---|---|
 | `type=master&ver=1.0&sig=...` (URL-encoded) | One of the account's current keys signed the request, as [Access control on Azure Cosmos DB resources](https://learn.microsoft.com/en-us/rest/api/cosmos-db/access-control-on-cosmosdb-resources) builds the token; a read-only key signs only reads (GET, HEAD, a query or a query plan) |
-| `type=aad&ver=1.0&sig=<token>` | The token is one this emulator's Entra issued for `https://cosmos.azure.com` or for the account endpoint's origin, within its lifetime. No role is checked |
+| `type=aad&ver=1.0&sig=<token>` | The token is one this emulator's Entra issued for `https://cosmos.azure.com` or for the account endpoint's origin, within its lifetime, in the tenant of the account's subscription (an account only the data plane has takes any tenant), and the request is a data operation. No role is checked |
 
-An account the management plane never listed keys for is signed with the emulator key. Every refusal is
-`401` with code `Unauthorized`:
+An account the management plane never listed keys for is signed with the emulator key. An account whose
+`properties.disableLocalAuth` is `true` refuses every master key, as
+[Connect using role-based access control and Microsoft Entra ID](https://learn.microsoft.com/en-us/azure/cosmos-db/how-to-connect-role-based-access-control)
+describes it; setting it back to `false` lets the keys in again.
+
+An Entra token cannot manage resources through the data plane
+([Troubleshoot forbidden exceptions](https://learn.microsoft.com/en-us/azure/cosmos-db/troubleshoot-forbidden),
+"Nondata operations aren't allowed"): with one, only reads, queries, item writes, conflict deletes and stored
+procedure runs are served. Creating, replacing or deleting a database, a container, a stored procedure, a trigger,
+a user-defined function or any other resource is refused; use the management plane.
+
+The refusals, with the `x-ms-substatus` header when Azure sends one:
+
+| Request | Status, code, sub-status | Message |
+|---|---|---|
+| No `Authorization` header | `401` `Unauthorized` | `Required Header authorization is missing. Ensure a valid Authorization token is passed.` |
+| A master key token without `x-ms-date` or `Date` | `401` `Unauthorized` | `Authorization token mandates Date headers. Please pass in RFC 1123 style date format.` |
+| A key that is not one of the account's, a read-only key for a write, a resource token | `401` `Unauthorized` | `The input authorization token can't serve the request. ... Server used the following payload to sign: '...'` |
+| A master key token for an account with `disableLocalAuth` | `401` `Unauthorized` `5202` | `Local Authorization is disabled. Use an AAD token to authorize all requests.` |
+| An Entra token for a management operation | `403` `Forbidden` `5300` | `Request blocked by Auth {account} : The given request [{method} /{path}] cannot be authorized by AAD token in data plane. Learn more: https://aka.ms/cosmos-native-rbac.` |
+| An Entra token from another tenant than the account's | `401` `Unauthorized` `5007` | The reason, in the emulator's words |
+| An Entra token that is not the emulator's, has expired or names another audience | `401` `Unauthorized` | The reason, in the emulator's words |
 
 | Request | Message |
 |---|---|
-| No `Authorization` header | `Required Header authorization is missing. Ensure a valid Authorization token is passed.` |
-| A master key token without `x-ms-date` or `Date` | `Authorization token mandates Date headers. Please pass in RFC 1123 style date format.` |
-| A key that is not one of the account's, a read-only key for a write, a resource token | `The input authorization token can't serve the request. ... Server used the following payload to sign: '...'` |
-| An Entra token that is not the emulator's, has expired or names another audience | The reason, in the emulator's words |
 
-The messages are those of the Cosmos DB service's resource strings, and Learn's
+The messages are those of the Cosmos DB service's resource strings, the sub-status codes those of the SDKs'
+`SubStatusCodes`, and Learn's
 [Troubleshoot unauthorized exceptions](https://learn.microsoft.com/en-us/azure/cosmos-db/troubleshoot-unauthorized)
-gives the same `401` for a read-only key used for a write. What Azure answers for a refused Entra token is not
-documented. The request date is not compared with the clock, as nothing documents a window for Cosmos DB.
+gives the same `401` for a read-only key used for a write. What Azure answers for a refused Entra token, from another
+tenant or otherwise, is not documented. Reading throughput (`offers`) with an Entra token is served: nothing
+documents whether Azure refuses it. The request date is not compared with the clock, as nothing documents a window for Cosmos DB.
 Resource tokens are refused: floci-az serves no users or permissions to issue them. The MongoDB, Cassandra, Gremlin,
 PostgreSQL and Table APIs are not checked.
 
