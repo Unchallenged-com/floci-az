@@ -7,9 +7,13 @@ Terraform provider (`azurerm_role_assignment`, `data "azurerm_role_definition"`)
 Covers Azure's **built-in role definitions** and **role assignments** at every scope: the tenant root, a
 management group, a subscription, a resource group and any resource.
 
-> **Stored, not enforced.** Role assignments are kept and answered the way Azure answers them, but nothing
-> evaluates them: an assignment grants nothing and its absence denies nothing. floci-az authorizes no request
-> by role.
+> **Enforced on one data plane only.** Role assignments are kept and answered the way Azure answers them.
+> ARM authorizes no request by role. With `parity-overrides.strict-data-roles` (on from `parity: strict`), the
+> App Configuration data plane checks an Entra token's data role: the assignments of the principal and of its
+> groups, transitively, at the store or a scope above it, `DataActions` minus `NotDataActions`; see
+> [App Configuration data roles](app-config.md#data-roles). Deny assignments and conditions are not evaluated,
+> group membership is read from the directory at each request rather than from the token, and an assignment
+> applies at once.
 
 > **HTTP-only, no Docker.** Assignments are kept in the `authorization` store, which follows the global
 > `storage.mode`, so they survive a restart in a persistent mode. They are keyed by their lowercased id.

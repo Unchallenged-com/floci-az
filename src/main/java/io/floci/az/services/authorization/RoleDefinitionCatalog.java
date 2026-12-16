@@ -12,6 +12,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Azure's built-in role definitions, read from {@code azure/role-definitions.json}, which {@code tools/arm/gen_roles.py}
@@ -21,6 +23,8 @@ import java.util.Optional;
 final class RoleDefinitionCatalog {
 
     static final String RESOURCE = "azure/role-definitions.json";
+    private static final Pattern GUID_AFTER_DEFINITIONS =
+            Pattern.compile("(?i).*/roleDefinitions/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/?");
 
     /** One permission set of a role: the action lists, and the condition Azure reports from 2022-05-01-preview. */
     record Permission(List<String> actions, List<String> notActions, List<String> dataActions,
@@ -58,6 +62,12 @@ final class RoleDefinitionCatalog {
     static Optional<RoleDefinition> byGuid(String guid) {
         return guid == null ? Optional.empty()
                 : Optional.ofNullable(Bundled.BY_GUID.get(guid.toLowerCase(Locale.ROOT)));
+    }
+
+    /** The GUID a role definition id ends with, or empty when it names none. */
+    static Optional<String> guidOf(String roleDefinitionId) {
+        Matcher m = GUID_AFTER_DEFINITIONS.matcher(roleDefinitionId);
+        return m.matches() ? Optional.of(m.group(1)) : Optional.empty();
     }
 
     static List<RoleDefinition> parse(InputStream in) throws IOException {

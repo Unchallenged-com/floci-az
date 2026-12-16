@@ -43,6 +43,7 @@ INDEX = "bicep-types-az/generated/index.json"
 NAMESPACES = [
     "Microsoft.ApiManagement",
     "Microsoft.App",
+    "Microsoft.AppConfiguration",
     "Microsoft.Authorization",
     "Microsoft.Cache",
     "Microsoft.CognitiveServices",

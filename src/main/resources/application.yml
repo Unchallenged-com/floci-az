@@ -163,6 +163,15 @@ floci-az:
     #                               # The Cosmos DB NoSQL data plane is 401 Unauthorized for a master key token
     #                               # none of the account's current keys signed (a read-only key signs reads only)
     #                               # and for an Entra token the emulator did not issue for Cosmos DB
+    # strict-app-config-keys: true  # FLOCI_AZ_PARITY_OVERRIDES_STRICT_APP_CONFIG_KEYS; default on from strict.
+    #                               # The App Configuration data plane is 401 for a request no access key of the
+    #                               # store signed (HMAC-SHA256) and for an Entra token the emulator did not issue
+    #                               # for App Configuration and the store's tenant; 403 for a write signed with a
+    #                               # read-only key
+    # strict-data-roles: true       # FLOCI_AZ_PARITY_OVERRIDES_STRICT_DATA_ROLES; default on from strict.
+    #                               # A data-plane request with an Entra token is 403 unless its principal, or a
+    #                               # group it belongs to, holds a role at the resource or above whose data
+    #                               # actions cover it (today: App Configuration)
     # strict-locations: true        # FLOCI_AZ_PARITY_OVERRIDES_STRICT_LOCATIONS; default on from strict.
     #                               # A resource PUT naming a location the cloud does not offer is
     #                               # 400 NoRegisteredProviderFound
