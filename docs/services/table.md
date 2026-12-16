@@ -131,6 +131,14 @@ A SAS of either kind signed for HTTPS only (`spr=https`) is refused over plain H
 counts as HTTPS. `spr` takes `https` or `https,http` (the default), the only values Learn permits, and any other
 value, `http` included, is refused the same way. The signed IP range (`sip`) is not checked: Docker's port forwarding hides the client's address.
 
+### Data roles
+
+Under `parity-overrides.strict-data-roles`, a Bearer request needs the role Learn's "Permissions for Table service
+operations" names, at the table, the account or above, each operation of a `$batch` on its own; a refusal is
+`403 AuthorizationPermissionMismatch`. See [Blob data roles](blob.md#data-roles) for how roles are evaluated. An
+insert takes `entities/write` or `entities/add/action`; an update or merge with `If-Match`, `entities/write` or
+`entities/update/action`; an upsert, `entities/write`, or both `add/action` and `update/action`.
+
 ## Intentional deviations
 
 - **Shared Key signatures are verified only with `parity-overrides.strict-storage-keys` or

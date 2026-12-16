@@ -427,6 +427,42 @@ The 403 codes follow Azurite. Shared Key date checks stay with `strict-storage-k
 ([Account keys](#account-keys)). Queue and Table have checks of their own under the same switch
 ([Queue](queue.md#access-checks), [Table](table.md#access-checks)).
 
+### Data roles
+
+Under `parity-overrides.strict-data-roles` (on from `parity: strict`), a Blob, Queue or Table request whose Bearer
+token `strict-storage-access` accepted is served only when the token's principal (`oid`), or a group it belongs to,
+transitively, holds a role at the container, queue or table, the account or any scope above it, that allows the
+operation, as Learn's "Authorize with Microsoft Entra ID" (Storage REST) lists each operation's RBAC action under
+"Permissions for calling data operations". An action on a blob, a message or an entity is a data action, checked
+against each role's `DataActions` minus `NotDataActions`; one on the service, a container, a queue or a table is a
+control-plane action, checked against `Actions` minus `NotActions`, as the built-in roles hold them: Storage Blob Data
+Reader has `containers/read` among its actions and `blobs/read` among its data actions. So Owner and Contributor
+manage containers, queues and tables but read no blob, message or entity. The scope of an operation on the service,
+listing containers, queues or tables, or creating a table, is the account (`.../storageAccounts/{account}`), and of
+any other the container (`.../blobServices/default/containers/{c}`), queue (`.../queueServices/default/queues/{q}`)
+or table (`.../tableServices/default/tables/{t}`). Where Learn gives a choice ("write or add/action", "process/action
+or (delete and read)"), any one does.
+
+A refusal is `403 AuthorizationPermissionMismatch`, "This request is not authorized to perform this operation using
+this permission.": the code Learn's 403 troubleshooting guide gives for an insufficient RBAC role, with the message
+recorded errors of 2026 show:
+XML for Blob and Queue, OData JSON for Table, inside the batch response for an operation of a Table `$batch`. Shared
+Key and SAS requests are not checked by role, as on Azure.
+
+Emulator choices and gaps, with no source to settle them:
+
+- **Data Lake**: Learn's table lists no Data Lake operation, so a request to the `dfs` endpoint is not checked by
+  role.
+- **Put Blob, Copy Blob, Put Blob from URL, Snapshot Blob, Append Block, Incremental Copy**: Learn asks
+  `blobs/write` to replace a blob and allows `blobs/add/action` to create one; the check runs before the operation
+  knows which, so either is accepted.
+- **The source of a copy** within the account (`blobs/read`) is not checked.
+- **Set Queue Service Properties** takes `queueServices/read`, as Learn's table writes it.
+- **An account with no `Microsoft.Storage/storageAccounts` resource**, such as `devstoreaccount1`, has no scope a role
+  could be assigned at: every Bearer request to it is refused.
+- Group membership is read from the directory at each request, where Azure reads it from the token; an assignment
+  applies at once, where Azure can take minutes. Conditions (ABAC) are not evaluated.
+
 ## Intentional deviations
 
 - **Access tiers**: Archive and Smart tiers, archive rehydration, premium page blob tiers and

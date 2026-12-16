@@ -14,6 +14,7 @@ import io.floci.az.core.auth.StorageSasAuthorization;
 import io.floci.az.core.auth.StorageSasToken;
 import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.az.services.entra.TokenValidator;
+import io.floci.az.services.storageaccounts.StorageDataRoles;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -98,12 +99,15 @@ public class QueueAccessGate {
     private final EmulatorConfig config;
     private final StorageAccountKeys keys;
     private final TokenValidator tokenValidator;
+    private final StorageDataRoles dataRoles;
 
     @Inject
-    public QueueAccessGate(EmulatorConfig config, StorageAccountKeys keys, TokenValidator tokenValidator) {
+    public QueueAccessGate(EmulatorConfig config, StorageAccountKeys keys, TokenValidator tokenValidator,
+                           StorageDataRoles dataRoles) {
         this.config = config;
         this.keys = keys;
         this.tokenValidator = tokenValidator;
+        this.dataRoles = dataRoles;
     }
 
     /**
@@ -140,11 +144,14 @@ public class QueueAccessGate {
         return Optional.of(StorageAccessRefusal.authenticationFailed(detail));
     }
 
+    /** The token's check, then, under {@code strict-data-roles}, its principal's role ({@link QueueRoleActions}). */
     private Optional<StorageAccessRefusal> bearerRefusal(AzureRequest request) {
         Set<String> audiences = StorageAudiences.forRequest(request, config.cloud().defaultCloud(), CloudSuffix.QUEUE);
-        return tokenValidator.validate(request.headers().getHeaderString("Authorization"), audiences::contains)
-                .map(rejection -> StorageAccessRefusal.invalidAuthenticationInfo(
-                        rejection.message(), StorageChallenge.header(request, config)));
+        Optional<StorageAccessRefusal> invalid =
+                tokenValidator.validate(request.headers().getHeaderString("Authorization"), audiences::contains)
+                        .map(rejection -> StorageAccessRefusal.invalidAuthenticationInfo(
+                                rejection.message(), StorageChallenge.header(request, config)));
+        return invalid.isPresent() ? invalid : dataRoles.refusal(request, QueueRoleActions.of(request));
     }
 
     private Optional<StorageAccessRefusal> sasRefusal(

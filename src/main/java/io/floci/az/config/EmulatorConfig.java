@@ -241,7 +241,8 @@ public interface EmulatorConfig {
     /**
      * Whether a data-plane request made with an Entra token is served only when its principal, or a group it belongs
      * to, holds a role at the resource or a scope above it whose data actions cover the request. Today the App
-     * Configuration data plane checks it. On from {@code parity: strict};
+     * Configuration data plane checks it, and Blob, Queue and Table under {@code strict-storage-access}, with the
+     * actions of container, queue and table operations too. On from {@code parity: strict};
      * {@code parity-overrides.strict-data-roles} overrides it either way.
      */
     default boolean strictDataRoles() {
