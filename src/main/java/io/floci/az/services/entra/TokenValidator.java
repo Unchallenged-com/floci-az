@@ -37,8 +37,24 @@ public class TokenValidator {
     /** Why a token was refused, which decides the code a service answers with. */
     public enum Reason { MISSING, INVALID, AUDIENCE }
 
-    /** A refused token: the reason and a message for the response body. */
-    public record Rejection(Reason reason, String message) {
+    /**
+     * The check a refused token failed, for a service whose answer names it, as Cosmos DB's sub-status does: no
+     * {@code Authorization} header, not a Bearer JWT, not signed by this emulator's key, before its {@code nbf},
+     * after its {@code exp}, an issuer outside its tenant, an audience the service does not take.
+     */
+    public enum Check { HEADER, FORMAT, SIGNATURE, NOT_YET_VALID, EXPIRED, ISSUER, AUDIENCE }
+
+    /** A refused token: the check it failed and a message for the response body. */
+    public record Rejection(Check check, String message) {
+
+        /** The {@link Reason} of {@link #check()}. */
+        public Reason reason() {
+            return switch (check) {
+                case HEADER -> Reason.MISSING;
+                case AUDIENCE -> Reason.AUDIENCE;
+                default -> Reason.INVALID;
+            };
+        }
     }
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -73,33 +89,33 @@ public class TokenValidator {
      */
     public Optional<Rejection> validate(String authorization, Predicate<String> acceptedAudience) {
         if (authorization == null || authorization.isBlank()) {
-            return rejected(Reason.MISSING, "The authentication failed because of missing 'Authorization' header.");
+            return rejected(Check.HEADER, "The authentication failed because of missing 'Authorization' header.");
         }
         if (!authorization.regionMatches(true, 0, BEARER, 0, BEARER.length())) {
-            return invalid("The 'Authorization' header does not carry a Bearer token.");
+            return rejected(Check.FORMAT, "The 'Authorization' header does not carry a Bearer token.");
         }
         String[] parts = authorization.substring(BEARER.length()).trim().split("\\.", -1);
         if (parts.length != 3) {
-            return invalid("The access token is not a JSON Web Token.");
+            return rejected(Check.FORMAT, "The access token is not a JSON Web Token.");
         }
         try {
             JsonNode header = decode(parts[0]);
             JsonNode claims = decode(parts[1]);
             if (!ALGORITHM.equals(header.path("alg").asString()) || !kid.get().equals(header.path("kid").asString())) {
-                return invalid("The access token was not signed by this emulator's signing key.");
+                return rejected(Check.SIGNATURE, "The access token was not signed by this emulator's signing key.");
             }
             if (!signatureMatches(parts)) {
-                return invalid("The access token signature could not be verified.");
+                return rejected(Check.SIGNATURE, "The access token signature could not be verified.");
             }
             return lifetimeRejection(claims)
                 .or(() -> issuerRejection(claims))
                 .or(() -> audienceRejection(claims, acceptedAudience));
         } catch (IllegalArgumentException | IOException | JacksonException expected) {
             // Not base64url or not JSON: what any client-supplied garbage looks like, so it is an answer, not a fault.
-            return invalid("The access token is not a JSON Web Token.");
+            return rejected(Check.FORMAT, "The access token is not a JSON Web Token.");
         } catch (GeneralSecurityException expected) {
             // A signature of the wrong length lands here rather than in a false verify.
-            return invalid("The access token signature could not be verified.");
+            return rejected(Check.SIGNATURE, "The access token signature could not be verified.");
         }
     }
 
@@ -117,16 +133,16 @@ public class TokenValidator {
     private Optional<Rejection> lifetimeRejection(JsonNode claims) {
         Instant now = clock.instant();
         if (!claims.path("exp").isNumber()) {
-            return invalid("The access token has no expiry.");
+            return rejected(Check.FORMAT, "The access token has no expiry.");
         }
         Instant expires = Instant.ofEpochSecond(claims.path("exp").asLong());
         if (now.isAfter(expires.plus(CLOCK_SKEW))) {
-            return invalid("The access token expired at " + expires + ".");
+            return rejected(Check.EXPIRED, "The access token expired at " + expires + ".");
         }
         if (claims.path("nbf").isNumber()) {
             Instant notBefore = Instant.ofEpochSecond(claims.path("nbf").asLong());
             if (now.plus(CLOCK_SKEW).isBefore(notBefore)) {
-                return invalid("The access token is not valid before " + notBefore + ".");
+                return rejected(Check.NOT_YET_VALID, "The access token is not valid before " + notBefore + ".");
             }
         }
         return Optional.empty();
@@ -135,11 +151,12 @@ public class TokenValidator {
     private Optional<Rejection> issuerRejection(JsonNode claims) {
         String tenant = claims.path("tid").asString("");
         if (tenant.isBlank()) {
-            return invalid("The access token names no tenant.");
+            return rejected(Check.ISSUER, "The access token names no tenant.");
         }
         String issuer = claims.path("iss").asString("");
         return issuerMatches(issuer, tenant) ? Optional.empty()
-            : invalid("The access token issuer '" + issuer + "' does not belong to tenant '" + tenant + "'.");
+            : rejected(Check.ISSUER, "The access token issuer '" + issuer + "' does not belong to tenant '" + tenant
+                + "'.");
     }
 
     private boolean issuerMatches(String issuer, String tenant) {
@@ -161,15 +178,11 @@ public class TokenValidator {
     private static Optional<Rejection> audienceRejection(JsonNode claims, Predicate<String> acceptedAudience) {
         String audience = claims.path("aud").asString("");
         return acceptedAudience.test(audience) ? Optional.empty()
-            : rejected(Reason.AUDIENCE, "The access token was issued for audience '" + audience
+            : rejected(Check.AUDIENCE, "The access token was issued for audience '" + audience
                 + "', which this service does not accept.");
     }
 
-    private static Optional<Rejection> invalid(String message) {
-        return rejected(Reason.INVALID, message);
-    }
-
-    private static Optional<Rejection> rejected(Reason reason, String message) {
-        return Optional.of(new Rejection(reason, message));
+    private static Optional<Rejection> rejected(Check check, String message) {
+        return Optional.of(new Rejection(check, message));
     }
 }

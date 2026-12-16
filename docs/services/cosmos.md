@@ -184,7 +184,11 @@ The refusals, with the `x-ms-substatus` header when Azure sends one:
 | A master key token for an account with `disableLocalAuth` | `401` `Unauthorized` `5202` | `Local Authorization is disabled. Use an AAD token to authorize all requests.` |
 | An Entra token for a management operation | `403` `Forbidden` `5300` | `Request blocked by Auth {account} : The given request [{method} /{path}] cannot be authorized by AAD token in data plane. Learn more: https://aka.ms/cosmos-native-rbac.` |
 | An Entra token from another tenant than the account's | `401` `Unauthorized` `5007` | The reason, in the emulator's words |
-| An Entra token that is not the emulator's, has expired or names another audience | `401` `Unauthorized` | The reason, in the emulator's words |
+| An Entra token that is not a JSON Web Token | `401` `Unauthorized` `5003` | The reason, in the emulator's words |
+| An Entra token not signed by the emulator's key | `401` `Unauthorized` `5004` | The reason, in the emulator's words |
+| An Entra token before its `nbf` | `401` `Unauthorized` `5005` | The reason, in the emulator's words |
+| An Entra token after its `exp` | `401` `Unauthorized` `5006` | The reason, in the emulator's words |
+| An Entra token for another audience than Cosmos DB or the account | `401` `Unauthorized` `5008` | The reason, in the emulator's words |
 
 | Request | Message |
 |---|---|
@@ -192,8 +196,9 @@ The refusals, with the `x-ms-substatus` header when Azure sends one:
 The messages are those of the Cosmos DB service's resource strings, the sub-status codes those of the SDKs'
 `SubStatusCodes`, and Learn's
 [Troubleshoot unauthorized exceptions](https://learn.microsoft.com/en-us/azure/cosmos-db/troubleshoot-unauthorized)
-gives the same `401` for a read-only key used for a write. What Azure answers for a refused Entra token, from another
-tenant or otherwise, is not documented. Reading throughput (`offers`) with an Entra token is served: nothing
+gives the same `401` for a read-only key used for a write. The SDKs list the Entra sub-statuses as `401` user-side
+errors (`AadTokenInvalidFormat`, `AadTokenInvalidSignature`, `AadTokenNotYetValid`, `AadTokenExpired`,
+`AadTokenInvalidIssuer`, `AadTokenInvalidAudience`); no public record shows their messages. Reading throughput (`offers`) with an Entra token is served: nothing
 documents whether Azure refuses it. The request date is not compared with the clock, as nothing documents a window for Cosmos DB.
 Resource tokens are refused: floci-az serves no users or permissions to issue them. The MongoDB, Cassandra, Gremlin,
 PostgreSQL and Table APIs are not checked.
