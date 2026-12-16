@@ -127,8 +127,9 @@ The response carries an `access_token`, plus an `id_token` when `openid` was req
 resource of the first scope that is not an OIDC one, the scope without its permission
 (`https://management.core.windows.net//.default` gives `https://management.core.windows.net/`), or Microsoft Graph's
 endpoint in the tenant's cloud when no scope names a resource (`User.Read`, or OIDC scopes alone); the password and
-refresh token grants do the same. The ID token's `aud` is always the client
-id (per OIDC, regardless of v1.0/v2.0), and it echoes the `nonce` from the `/authorize` request:
+refresh token grants do the same. At the v1.0 token endpoint (`/oauth2/token`), the password and authorization code
+grants issue the token for the request's `resource`, whatever its `scope`, which v1.0 ignores. The ID token's `aud`
+is always the client id (per OIDC, regardless of v1.0/v2.0), and it echoes the `nonce` from the `/authorize` request:
 MSAL rejects an ID token whose nonce doesn't match. PKCE verification (`S256` or `plain`) is
 skipped when `/authorize` was called without a `code_challenge`: `client_id` is still required and
 bound to the code, so an omitted challenge no longer hands a usable code to a caller who doesn't

@@ -31,10 +31,15 @@ public record TokenRequest(Map<String, String> form, String tenantId, String dir
     }
 
     /**
-     * The {@code aud} of a delegated access token for {@code requestedScope}: the resource it names, which is the
-     * {@code resource} itself on the v1.0 endpoint.
+     * The {@code aud} of a delegated access token for {@code requestedScope}: the resource it names, or on the v1.0
+     * endpoint the request's {@code resource}, which Learn's v1.0 code flow page makes the target there while it
+     * ignores {@code scope}.
      */
     public String delegatedAudience(String requestedScope) {
-        return v2 ? Scopes.resource(requestedScope, graphResource) : Scopes.firstScope(requestedScope, baseUrl);
+        if (v2) {
+            return Scopes.resource(requestedScope, graphResource);
+        }
+        String resource = form.get("resource");
+        return resource == null || resource.isBlank() ? Scopes.firstScope(requestedScope, baseUrl) : resource;
     }
 }

@@ -137,4 +137,46 @@ class DelegatedTokenAudienceTest {
 
         assertEquals("https://management.core.windows.net/", audience(token));
     }
+
+    @Test
+    void theV1EndpointNamesTheResourceParameterWhateverTheScope() throws Exception {
+        // Learn's v1.0 code flow page: "scope: ignored" at v1.0; the token is for "resource".
+        Response token = given().contentType("application/x-www-form-urlencoded")
+            .formParam("grant_type", "password")
+            .formParam("client_id", EntraStore.DEV_CLIENT_ID)
+            .formParam("username", EntraStore.DEV_USER_UPN)
+            .formParam("password", "whatever")
+            .formParam("resource", "https://management.core.windows.net/")
+            .formParam("scope", "openid")
+            .when().post("/" + TENANT + "/oauth2/token")
+            .then().statusCode(200).extract().response();
+
+        assertEquals("https://management.core.windows.net/", audience(token));
+        given().auth().oauth2(token.jsonPath().getString("access_token")).when().get(ARM_API)
+            .then().statusCode(200);
+    }
+
+    @Test
+    void aCodeRedeemedAtTheV1EndpointIsForTheTokenRequestsResource() throws Exception {
+        String challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256")
+            .digest(VERIFIER.getBytes(StandardCharsets.US_ASCII)));
+        String location = given().redirects().follow(false)
+            .queryParam("client_id", EntraStore.DEV_CLIENT_ID).queryParam("redirect_uri", REDIRECT)
+            .queryParam("response_type", "code").queryParam("scope", "openid profile")
+            .queryParam("code_challenge", challenge).queryParam("code_challenge_method", "S256")
+            .get("/" + TENANT + "/oauth2/v2.0/authorize").then().statusCode(302).extract().header("Location");
+        String code = URI.create(location).getQuery().substring("code=".length());
+
+        Response token = given().contentType("application/x-www-form-urlencoded")
+            .formParam("grant_type", "authorization_code")
+            .formParam("client_id", EntraStore.DEV_CLIENT_ID)
+            .formParam("redirect_uri", REDIRECT)
+            .formParam("code", code)
+            .formParam("code_verifier", VERIFIER)
+            .formParam("resource", "https://management.azure.com/")
+            .when().post("/" + TENANT + "/oauth2/token")
+            .then().statusCode(200).extract().response();
+
+        assertEquals("https://management.azure.com/", audience(token));
+    }
 }

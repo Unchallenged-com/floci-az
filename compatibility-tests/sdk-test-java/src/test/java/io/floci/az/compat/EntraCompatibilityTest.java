@@ -5,6 +5,8 @@ import com.azure.core.credential.TokenCredential;
 import com.azure.core.credential.TokenRequestContext;
 import com.azure.identity.ClientSecretCredentialBuilder;
 import com.azure.identity.UsernamePasswordCredentialBuilder;
+import com.azure.storage.blob.BlobServiceClient;
+import com.azure.storage.blob.BlobServiceClientBuilder;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeAll;
@@ -156,6 +158,31 @@ class EntraCompatibilityTest {
         assertFalse(claims.get("oid").asText().isBlank());
         assertEquals(USERNAME, claims.get("preferred_username").asText());
         assertEquals(claims.get("oid").asText(), claims.get("sub").asText());
+    }
+
+    @Test
+    @DisplayName("UsernamePasswordCredential: the user's token is for the resource it asks for, which Blob accepts")
+    void usernamePasswordCredentialTokenIsForTheResourceItAsksFor() throws Exception {
+        TokenCredential credential = new UsernamePasswordCredentialBuilder()
+                .tenantId(TENANT)
+                .clientId(CLIENT_ID)
+                .username(USERNAME)
+                .password(PASSWORD)
+                .authorityHost(httpsBase())
+                .disableInstanceDiscovery()
+                .addPolicy(new EmulatorConfig.ForceHttpPolicy())
+                .build();
+
+        AccessToken token = acquire(credential, "https://storage.azure.com/.default");
+        assertEquals("https://storage.azure.com", verifiedClaims(token.getToken()).get("aud").asText());
+
+        // Under strict-storage-access, Blob checks the audience: the user's token must be one it takes.
+        EmulatorConfig.installEmulatorTlsCert();
+        BlobServiceClient blobs = new BlobServiceClientBuilder()
+                .endpoint(httpsBase() + "/" + EmulatorConfig.ACCOUNT)
+                .credential(credential)
+                .buildClient();
+        assertNotNull(blobs.getProperties());
     }
 
     @Test
