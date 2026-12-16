@@ -19,9 +19,12 @@ import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoField;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -55,6 +58,14 @@ public class AppConfigAccess {
     private static final String HMAC_SCHEME = "HMAC-SHA256 ";
     private static final String BEARER_SCHEME = "Bearer ";
     private static final Duration DATE_WINDOW = Duration.ofMinutes(15);
+    /**
+     * The dates the request may carry: RFC 1123, as Learn's sample and the Java SDK send it, and
+     * {@code %b, %d %Y %H:%M:%S.%f GMT}, as azure-appconfiguration (Python) sends it and Azure serves.
+     */
+    private static final List<DateTimeFormatter> DATE_FORMATS = List.of(DateTimeFormatter.RFC_1123_DATE_TIME,
+            new DateTimeFormatterBuilder().appendPattern("MMM, dd yyyy HH:mm:ss")
+                    .optionalStart().appendFraction(ChronoField.NANO_OF_SECOND, 0, 9, true).optionalEnd()
+                    .appendLiteral(" GMT").toFormatter(Locale.US).withZone(ZoneOffset.UTC));
     private static final List<String> REQUIRED_PARAMETERS = List.of("Credential", "SignedHeaders", "Signature");
     private static final Set<String> READS = Set.of("GET", "HEAD");
     private static final String TOKEN_FAILED = "Authorization token failed validation";
@@ -128,10 +139,16 @@ public class AppConfigAccess {
         if (key.isEmpty()) {
             return invalid(req, "Invalid Credential");
         }
-        String stringToSign = req.method().toUpperCase(Locale.ROOT) + "\n" + pathAndQuery(req) + "\n"
-                + String.join(";", values);
-        byte[] expected = hmac(String.valueOf(key.get().get("value")), stringToSign).getBytes(StandardCharsets.UTF_8);
-        if (!MessageDigest.isEqual(expected, sent.get("Signature").getBytes(StandardCharsets.UTF_8))) {
+        byte[] signature = sent.get("Signature").getBytes(StandardCharsets.UTF_8);
+        boolean signed = false;
+        for (String pathAndQuery : signedPaths(req)) {
+            String stringToSign = req.method().toUpperCase(Locale.ROOT) + "\n" + pathAndQuery + "\n"
+                    + String.join(";", values);
+            byte[] expected = hmac(String.valueOf(key.get().get("value")), stringToSign)
+                    .getBytes(StandardCharsets.UTF_8);
+            signed |= MessageDigest.isEqual(expected, signature);
+        }
+        if (!signed) {
             return invalid(req, "Invalid Signature");
         }
         if (Boolean.TRUE.equals(key.get().get("readOnly")) && !READS.contains(req.method().toUpperCase(Locale.ROOT))) {
@@ -178,10 +195,20 @@ public class AppConfigAccess {
         return parsed;
     }
 
-    /** The request's path and query as the client sent them, encoded. */
-    private static String pathAndQuery(AzureRequest req) {
-        String path = "/" + (req.rawPath() == null ? "" : req.rawPath());
-        return req.rawQuery() == null || req.rawQuery().isEmpty() ? path : path + "?" + req.rawQuery();
+    /**
+     * The path and query a client may have signed: the request's own, as the Java SDK and Learn's sample sign it, and
+     * the same without the store's {@code /{store}-appconfig} segment. azure-appconfiguration (Python) signs the URL
+     * relative to the store's endpoint; on Azure the endpoint is the host's root, so both are the same there, and only
+     * floci-az's path-style endpoint tells them apart.
+     */
+    private static List<String> signedPaths(AzureRequest req) {
+        String raw = req.rawPath() == null ? "" : req.rawPath();
+        String query = req.rawQuery() == null || req.rawQuery().isEmpty() ? "" : "?" + req.rawQuery();
+        int slash = raw.indexOf('/');
+        if (slash < 0) {
+            return List.of("/" + raw + query);
+        }
+        return List.of("/" + raw + query, raw.substring(slash) + query);
     }
 
     private static String host(AzureRequest req) {
@@ -193,11 +220,14 @@ public class AppConfigAccess {
         if (date.isEmpty()) {
             return Optional.empty();
         }
-        try {
-            return Optional.of(ZonedDateTime.parse(date, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant());
-        } catch (DateTimeParseException e) {
-            return Optional.empty();
+        for (DateTimeFormatter format : DATE_FORMATS) {
+            try {
+                return Optional.of(ZonedDateTime.parse(date, format).toInstant());
+            } catch (DateTimeParseException e) {
+                // Not this format: the next one may read it.
+            }
         }
+        return Optional.empty();
     }
 
     private static String hmac(String base64Key, String stringToSign) {

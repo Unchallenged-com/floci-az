@@ -17,6 +17,7 @@ import java.security.MessageDigest;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Locale;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -85,12 +86,16 @@ class AppConfigStrictKeysTest {
         String host = "localhost:" + RestAssured.port;
         String hash = sha256(body);
         String toSign = method + "\n" + pathAndQuery + "\n" + date + ";" + host + ";" + hash;
-        Mac mac = Mac.getInstance("HmacSHA256");
-        mac.init(new SecretKeySpec(Base64.getDecoder().decode(String.valueOf(key.get("value"))), "HmacSHA256"));
-        String signature = Base64.getEncoder().encodeToString(mac.doFinal(toSign.getBytes(StandardCharsets.UTF_8)));
+        String signature = hmac(key, toSign);
         return given().header("x-ms-date", date).header("x-ms-content-sha256", hash)
                 .header("Authorization", "HMAC-SHA256 Credential=" + key.get("id")
                         + "&SignedHeaders=x-ms-date;host;x-ms-content-sha256&Signature=" + signature);
+    }
+
+    private static String hmac(Map<String, Object> key, String toSign) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(Base64.getDecoder().decode(String.valueOf(key.get("value"))), "HmacSHA256"));
+        return Base64.getEncoder().encodeToString(mac.doFinal(toSign.getBytes(StandardCharsets.UTF_8)));
     }
 
     private static RequestSpecification signed(Map<String, Object> key, String method, String pathAndQuery,
@@ -181,6 +186,50 @@ class AppConfigStrictKeysTest {
         String path = "/local-store-appconfig/kv" + KV_QUERY;
         signed(keys.get(0), "GET", path, "").get(path).then().statusCode(401)
                 .header("WWW-Authenticate", equalTo(invalidToken("Invalid Credential")));
+    }
+
+    /**
+     * The request azure-data-appconfiguration 1.10 sends: it signs {@code Host;Date;x-ms-content-sha256}, sets
+     * {@code Host} to the endpoint's host without its port, and dates the request with {@code Date}.
+     */
+    @Test
+    void theJavaSdksRequestShapeIsServed() throws Exception {
+        List<Map<String, Object>> keys = createStore("java-shape");
+        String path = "/java-shape-appconfig/kv" + KV_QUERY;
+        String date = now();
+        String hash = sha256("");
+        String toSign = "GET\n" + path + "\nlocalhost;" + date + ";" + hash;
+        given().header("Host", "localhost").header("Date", date).header("x-ms-content-sha256", hash)
+                .header("Authorization", "HMAC-SHA256 Credential=" + keys.get(0).get("id")
+                        + "&SignedHeaders=Host;Date;x-ms-content-sha256&Signature=" + hmac(keys.get(0), toSign))
+                .get(path).then().statusCode(200);
+    }
+
+    /**
+     * The request azure-appconfiguration 1.10 (Python) sends: it signs {@code x-ms-date;host;x-ms-content-sha256}
+     * with the URL's host and port, dates the request {@code %b, %d %Y %H:%M:%S.%f GMT} rather than RFC 1123, and signs
+     * the path relative to the store's endpoint, here without {@code /{store}-appconfig}.
+     */
+    @Test
+    void thePythonSdksRequestShapeIsServed() throws Exception {
+        List<Map<String, Object>> keys = createStore("python-shape");
+        String path = "/python-shape-appconfig/kv" + KV_QUERY;
+        DateTimeFormatter python = DateTimeFormatter.ofPattern("MMM, dd yyyy HH:mm:ss.SSSSSS", Locale.US);
+        pythonSigned(keys.get(0), "/kv" + KV_QUERY, python.format(ZonedDateTime.now(ZoneOffset.UTC)) + " GMT")
+                .get(path).then().statusCode(200);
+        pythonSigned(keys.get(0), "/kv" + KV_QUERY,
+                python.format(ZonedDateTime.now(ZoneOffset.UTC).minusMinutes(16)) + " GMT")
+                .get(path).then().statusCode(401)
+                .header("WWW-Authenticate", equalTo(invalidToken("The access token has expired")));
+    }
+
+    private static RequestSpecification pythonSigned(Map<String, Object> key, String signedPath, String date)
+            throws Exception {
+        String hash = sha256("");
+        String toSign = "GET\n" + signedPath + "\n" + date + ";localhost:" + RestAssured.port + ";" + hash;
+        return given().header("x-ms-date", date).header("x-ms-content-sha256", hash)
+                .header("Authorization", "HMAC-SHA256 Credential=" + key.get("id")
+                        + "&SignedHeaders=x-ms-date;host;x-ms-content-sha256&Signature=" + hmac(key, toSign));
     }
 
     @Test
