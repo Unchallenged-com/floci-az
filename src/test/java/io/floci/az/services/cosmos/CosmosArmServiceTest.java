@@ -6,9 +6,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
 import java.util.Base64;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -209,9 +211,9 @@ class CosmosArmServiceTest {
                 .statusCode(200).extract().jsonPath().getMap("$", String.class, String.class);
 
         given().contentType("application/json").body("{\"keyKind\": \"primary\"}")
-                .post(account("cosmos-rotate") + "/regenerateKey" + API).then().statusCode(200);
+                .post(account("cosmos-rotate") + "/regenerateKey" + API).then().statusCode(202);
         given().contentType("application/json").body("{\"keyKind\": \"secondaryReadonly\"}")
-                .post(account("cosmos-rotate") + "/regenerateKey" + API).then().statusCode(200);
+                .post(account("cosmos-rotate") + "/regenerateKey" + API).then().statusCode(202);
 
         Map<String, String> after = given().post(account("cosmos-rotate") + "/listKeys" + API).then()
                 .statusCode(200).extract().jsonPath().getMap("$", String.class, String.class);
@@ -220,6 +222,34 @@ class CosmosArmServiceTest {
         assertEquals(before.get("secondaryMasterKey"), after.get("secondaryMasterKey"));
         assertEquals(before.get("primaryReadonlyMasterKey"), after.get("primaryReadonlyMasterKey"));
         assertNotEquals(before.get("secondaryReadonlyMasterKey"), after.get("secondaryReadonlyMasterKey"));
+    }
+
+    /** The path and query of an absolute URL a header gave. */
+    static String pathOf(String url) {
+        URI uri = URI.create(url);
+        return uri.getRawPath() + "?" + uri.getRawQuery();
+    }
+
+    @Test
+    void regeneratingAKeyIsALongRunningOperationThatHasSucceeded() {
+        // DatabaseAccounts_RegenerateKey, as a 2026 recording answers it: 202 {"status": "Enqueued"}, the operation's
+        // status under the account's location, its result under the action; both read Succeeded.
+        createAccount("cosmos-lro");
+        Response accepted = given().contentType("application/json").body("{\"keyKind\": \"primary\"}")
+                .post(account("cosmos-lro") + "/regenerateKey" + API).then().statusCode(202)
+                .body("status", equalTo("Enqueued"))
+                .extract().response();
+        String status = pathOf(accepted.header("Azure-AsyncOperation"));
+        String result = pathOf(accepted.header("Location"));
+        assertTrue(status.startsWith("/subscriptions/" + SUB
+                + "/providers/Microsoft.DocumentDB/locations/eastus/operationsStatus/"), status);
+        assertTrue(result.startsWith(account("cosmos-lro") + "/regenerateKey/operationResults/"), result);
+        assertTrue(status.endsWith(API.substring(1)) && result.endsWith(API.substring(1)), status + " " + result);
+
+        given().get(status).then().statusCode(200).body("status", equalTo("Succeeded"));
+        given().get(result).then().statusCode(200).body("status", equalTo("Succeeded"));
+        given().get("/subscriptions/" + SUB + "/providers/Microsoft.DocumentDB/locations/eastus/operationsStatus/"
+                + UUID.randomUUID() + API).then().statusCode(404);
     }
 
     @Test

@@ -98,10 +98,16 @@ and `items` are two containers, each with its own options and throughput.
 
 How it departs from Azure:
 
-- Every write finishes before the response: the body already reads `Succeeded` and no polling header is sent.
+- Every write finishes before the response. Account, database, container and throughput writes answer with a body
+  that already reads `Succeeded` and no polling header. `regenerateKey` and the role definition and assignment writes
+  answer as recordings of 2025 and 2026 show them: `202` with `{"status": "Enqueued"}`, an `Azure-AsyncOperation`
+  header (`/subscriptions/{sub}/providers/Microsoft.DocumentDB/locations/{location}/operationsStatus/{id}`), which
+  reads `{"status": "Succeeded"}`, and a `Location` header (`{resource or action}/operationResults/{id}`), which
+  reads `{"status": "Succeeded"}`, or, for a PUT, the resource written (the final state of the REST spec, not
+  recorded). An operation is kept in memory, the newest 1024; an unknown one is `404`.
 - An account's primary key starts as the well-known emulator key
   (`C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==`); its secondary and
-  read-only keys are random. `regenerateKey` answers `200` once the key is replaced. The data plane checks the keys
+  read-only keys are random. `regenerateKey` replaces the key before it answers. The data plane checks the keys
   only with `parity-overrides.strict-cosmos-keys` ([Authentication](#authentication)).
 - Throughput is stored and answered, never enforced. A database or container created without throughput answers
   `404` on `throughputSettings/default`, as one sharing its database's throughput does in Azure.
@@ -211,15 +217,15 @@ definitions, under `sqlRoleDefinitions`:
 | Cosmos DB Built-in Data Contributor | `00000000-0000-0000-0000-000000000002` | `readMetadata`, `sqlDatabases/containers/*`, `sqlDatabases/containers/items/*` |
 
 A custom definition (`sqlRoleDefinitions/{id}`, `properties.roleName`, `type` `CustomRole`, `assignableScopes` and
-`permissions[].dataActions`, wildcards included) adds its own data actions. A PUT answers `200` with it, a DELETE `200`,
-or `204` when there was none; the built-in ones are neither replaced nor deleted (`405`). It answers an assignable
+`permissions[].dataActions`, wildcards included) adds its own data actions. A PUT or a DELETE answers `202`, a DELETE
+`204` when there was none; the built-in ones are neither replaced nor deleted (`405`). It answers an assignable
 scope without the trailing slash it was sent with, and `notDataActions` as sent (`[]` when not sent), never applied:
 Cosmos DB's RBAC "doesn't support the notDataActions property".
 
 A role assignment (`sqlRoleAssignments/{id}`, `properties.roleDefinitionId`, `scope` and `principalId`) gives one to
 a principal or a group at the account (`/` or the account's id), a database (`/dbs/{db}`) or a container
-(`/dbs/{db}/colls/{c}`), relative or prefixed with the account's id; it covers what is under its scope. A PUT
-answers `200` with the assignment, a DELETE `200`, or `204` when there was none.
+(`/dbs/{db}/colls/{c}`), relative or prefixed with the account's id; it covers what is under its scope. A PUT or a
+DELETE answers `202`, a DELETE `204` when there was none.
 
 With `floci-az.parity-overrides.strict-data-roles` (on from `parity: strict`) and `strict-cosmos-keys`, a request
 with an Entra token is served only when its principal, or a group it belongs to, holds the data action it needs:

@@ -5,6 +5,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.json.JsonPath;
+import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -24,6 +25,7 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@code parity-overrides.strict-data-roles} on the Cosmos DB NoSQL data plane: a request with an Entra token is served
@@ -109,7 +111,7 @@ class CosmosDataRolesTest {
         given().contentType("application/json")
                 .body("{\"properties\": {\"roleDefinitionId\": \"" + account(accountName) + "/sqlRoleDefinitions/"
                         + role + "\", \"scope\": \"" + scope + "\", \"principalId\": \"" + principalId + "\"}}")
-                .put(id + API).then().statusCode(200);
+                .put(id + API).then().statusCode(202);
         return id;
     }
 
@@ -155,7 +157,7 @@ class CosmosDataRolesTest {
                 .body("{\"properties\": {\"roleName\": \"" + name + "\", \"type\": \"CustomRole\","
                         + " \"assignableScopes\": [\"" + account(accountName) + "/\"],"
                         + " \"permissions\": [{\"dataActions\": [\"" + String.join("\", \"", dataActions) + "\"]}]}}")
-                .put(id + API).then().statusCode(200);
+                .put(id + API).then().statusCode(202);
         return id;
     }
 
@@ -178,7 +180,7 @@ class CosmosDataRolesTest {
         given().get(account("custom") + "/sqlRoleDefinitions" + API).then().statusCode(200)
                 .body("value.name", containsInAnyOrder(DATA_READER, DATA_CONTRIBUTOR, "reader-of-items"));
 
-        given().delete(id + API).then().statusCode(200);
+        given().delete(id + API).then().statusCode(202);
         given().get(id + API).then().statusCode(404);
         given().delete(id + API).then().statusCode(204);
         given().get(account("custom") + "/sqlRoleDefinitions" + API).then().statusCode(200).body("value", hasSize(2));
@@ -193,13 +195,55 @@ class CosmosDataRolesTest {
         given().contentType("application/json")
                 .body("{\"properties\": {\"roleDefinitionId\": \"" + id + "\", \"scope\": \"/\","
                         + " \"principalId\": \"" + principal + "\"}}")
-                .put(assignment + API).then().statusCode(200);
+                .put(assignment + API).then().statusCode(202);
 
         item().get("/customroles-cosmos/dbs/shop/colls/orders/docs/one").then().statusCode(200);
         item().body("{\"id\":\"two\",\"pk\":\"a\"}").post("/customroles-cosmos/dbs/shop/colls/orders/docs")
                 .then().statusCode(403).header("x-ms-substatus", "5302")
                 .body("message", equalTo(blocked("customroles", "sqlDatabases/containers/items/create",
                         "/dbs/shop/colls/orders")));
+    }
+
+    @Test
+    void definitionAndAssignmentWritesAreLongRunningOperationsThatHaveSucceeded() {
+        // A 2025 recording: every write answers 202 {"status": "Enqueued"} with Azure-AsyncOperation under the
+        // account's location, read Succeeded; a DELETE's operation result reads Succeeded too, and the REST spec gives
+        // a PUT's operation result as the resource. Deleting what is not there is 204.
+        createAccount("lro");
+        String definition = account("lro") + "/sqlRoleDefinitions/" + UUID.randomUUID();
+        Response put = given().contentType("application/json")
+                .body("{\"properties\": {\"roleName\": \"r\", \"type\": \"CustomRole\", \"assignableScopes\": [\""
+                        + account("lro") + "\"], \"permissions\": [{\"dataActions\": [\"" + PREFIX
+                        + "readMetadata\"]}]}}")
+                .put(definition + API).then().statusCode(202).body("status", equalTo("Enqueued"))
+                .extract().response();
+        String status = CosmosArmServiceTest.pathOf(put.header("Azure-AsyncOperation"));
+        assertTrue(status.startsWith("/subscriptions/" + SUB
+                + "/providers/Microsoft.DocumentDB/locations/eastus/operationsStatus/"), status);
+        given().get(status).then().statusCode(200).body("status", equalTo("Succeeded"));
+        String result = CosmosArmServiceTest.pathOf(put.header("Location"));
+        assertTrue(result.startsWith(definition + "/operationResults/"), result);
+        given().get(result).then().statusCode(200).body("id", equalTo(definition))
+                .body("properties.roleName", equalTo("r"));
+
+        String assignment = account("lro") + "/sqlRoleAssignments/" + UUID.randomUUID();
+        Response assigned = given().contentType("application/json")
+                .body("{\"properties\": {\"roleDefinitionId\": \"" + definition + "\", \"scope\": \"/\","
+                        + " \"principalId\": \"" + principal + "\"}}")
+                .put(assignment + API).then().statusCode(202).body("status", equalTo("Enqueued")).extract().response();
+        given().get(CosmosArmServiceTest.pathOf(assigned.header("Azure-AsyncOperation"))).then().statusCode(200)
+                .body("status", equalTo("Succeeded"));
+        given().get(assignment + API).then().statusCode(200).body("properties.principalId", equalTo(principal));
+
+        for (String id : new String[] {assignment, definition}) {
+            Response deleted = given().delete(id + API).then().statusCode(202)
+                    .body("status", equalTo("Enqueued")).extract().response();
+            given().get(CosmosArmServiceTest.pathOf(deleted.header("Azure-AsyncOperation"))).then().statusCode(200)
+                    .body("status", equalTo("Succeeded"));
+            given().get(CosmosArmServiceTest.pathOf(deleted.header("Location"))).then().statusCode(200)
+                    .body("status", equalTo("Succeeded"));
+            given().delete(id + API).then().statusCode(204);
+        }
     }
 
     @Test
@@ -215,7 +259,7 @@ class CosmosDataRolesTest {
         given().get(account("crud") + "/sqlRoleAssignments" + API).then().statusCode(200)
                 .body("value.id", containsInAnyOrder(id));
 
-        given().delete(id + API).then().statusCode(200);
+        given().delete(id + API).then().statusCode(202);
         given().delete(id + API).then().statusCode(204);
         given().get(id + API).then().statusCode(404);
     }
@@ -305,7 +349,7 @@ class CosmosDataRolesTest {
         String id = assign("revoke", DATA_CONTRIBUTOR, "/", principal);
         item().get("/revoke-cosmos/dbs/shop/colls/orders/docs/one").then().statusCode(200);
 
-        given().delete(id + API).then().statusCode(200);
+        given().delete(id + API).then().statusCode(202);
 
         item().get("/revoke-cosmos/dbs/shop/colls/orders/docs/one").then().statusCode(403);
     }

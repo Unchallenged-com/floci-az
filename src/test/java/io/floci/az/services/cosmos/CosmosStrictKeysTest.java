@@ -181,7 +181,7 @@ class CosmosStrictKeysTest {
                 .then().statusCode(200);
 
         given().contentType("application/json").body("{\"keyKind\": \"secondary\"}")
-                .post(armAccount("strict-rotate") + "/regenerateKey" + API).then().statusCode(200);
+                .post(armAccount("strict-rotate") + "/regenerateKey" + API).then().statusCode(202);
 
         signed(keys.get("secondaryMasterKey"), "GET", "dbs", "").get("/strict-rotate-cosmos/dbs")
                 .then().statusCode(401);
