@@ -194,6 +194,14 @@ The 403 codes on this page were probed against Azure on 2026-12-13, except those
 route, described above. Without the switch, Queue refusals stay with `strict-storage-keys`
 ([Account keys](blob.md#account-keys)).
 
+### Data roles
+
+Under `parity-overrides.strict-data-roles`, a Bearer request needs the role Learn's "Permissions for Queue service
+operations" names, at the queue, the account or above; a refusal is `403 AuthorizationPermissionMismatch`. See
+[Blob data roles](blob.md#data-roles) for how roles are evaluated. Get Messages takes `messages/process/action`, or
+`messages/delete` and `messages/read`; Peek Messages `messages/read`; Put Message `messages/add/action` or
+`messages/write`.
+
 ## Intentional deviations
 
 - **Shared Key signatures are verified only with `parity-overrides.strict-storage-keys` or

@@ -14,6 +14,7 @@ import io.floci.az.core.auth.StorageSasAuthorization;
 import io.floci.az.core.auth.StorageSasToken;
 import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.az.services.entra.TokenValidator;
+import io.floci.az.services.storageaccounts.StorageDataRoles;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -51,12 +52,15 @@ public class TableAccessGate {
     private final EmulatorConfig config;
     private final StorageAccountKeys keys;
     private final TokenValidator tokenValidator;
+    private final StorageDataRoles dataRoles;
 
     @Inject
-    public TableAccessGate(EmulatorConfig config, StorageAccountKeys keys, TokenValidator tokenValidator) {
+    public TableAccessGate(EmulatorConfig config, StorageAccountKeys keys, TokenValidator tokenValidator,
+                           StorageDataRoles dataRoles) {
         this.config = config;
         this.keys = keys;
         this.tokenValidator = tokenValidator;
+        this.dataRoles = dataRoles;
     }
 
     /**
@@ -84,14 +88,20 @@ public class TableAccessGate {
     }
 
     /**
-     * One operation of a {@code $batch} under a SAS. An account SAS must grant the operation's permission. A service
-     * SAS must also name the operation's table and cover the entity's keys. Other credentials were checked on the
-     * batch.
+     * One operation of a {@code $batch} under a SAS or a Bearer token. An account SAS must grant the operation's
+     * permission. A service SAS must also name the operation's table and cover the entity's keys. A Bearer token's
+     * principal must hold a role allowing it, under {@code strict-data-roles} ({@link TableRoleActions}). Other
+     * credentials were checked on the batch.
      */
     public Optional<StorageAccessRefusal> batchOperationRefusal(
             AzureRequest request, String table, String method, String pkRkPart, Map<String, Object> body,
             String ifMatch, Function<String, List<SignedIdentifiers.SignedIdentifier>> acl) {
         boolean insert = TableServiceHandler.isBatchInsert(method, pkRkPart);
+        if (config.strictStorageAccess() && request.authContext() != null
+                && request.authContext().type() == AuthType.BEARER) {
+            return dataRoles.refusal(request, Optional.of(TableRoleActions.batchOperation(table,
+                    requiredPermissions(method, insert, ifMatch))));
+        }
         Optional<StorageSasToken> account = requestSas(request).filter(StorageSasToken::isAccountSas);
         if (account.isPresent() && !account.get().grantsAll(requiredPermissions(method, insert, ifMatch))) {
             return Optional.of(StorageAccessRefusal.permissionMismatch());
@@ -208,11 +218,14 @@ public class TableAccessGate {
         return Optional.of(StorageAccessRefusal.authenticationFailed(Optional.empty()));
     }
 
+    /** The token's check, then, under {@code strict-data-roles}, its principal's role ({@link TableRoleActions}). */
     private Optional<StorageAccessRefusal> bearerRefusal(AzureRequest request) {
         Set<String> audiences = StorageAudiences.forRequest(request, config.cloud().defaultCloud(), CloudSuffix.TABLE);
-        return tokenValidator.validate(request.headers().getHeaderString("Authorization"), audiences::contains)
-                .map(rejection -> StorageAccessRefusal.invalidAuthenticationInfo(
-                        rejection.message(), StorageChallenge.header(request, config)));
+        Optional<StorageAccessRefusal> invalid =
+                tokenValidator.validate(request.headers().getHeaderString("Authorization"), audiences::contains)
+                        .map(rejection -> StorageAccessRefusal.invalidAuthenticationInfo(
+                                rejection.message(), StorageChallenge.header(request, config)));
+        return invalid.isPresent() ? invalid : dataRoles.refusal(request, TableRoleActions.of(request));
     }
 
     private Optional<StorageAccessRefusal> sasRefusal(AzureRequest request, AuthContext auth,
@@ -298,7 +311,7 @@ public class TableAccessGate {
     }
 
     /** The permissions an entity request needs, with its method override and {@code If-Match} applied. */
-    private static String entityPermissions(AzureRequest request, String pkRkPart) {
+    static String entityPermissions(AzureRequest request, String pkRkPart) {
         String method = TableServiceHandler.effectiveMethod(request.method(),
                 request.headers().getHeaderString("X-HTTP-Method"));
         boolean insert = "POST".equalsIgnoreCase(method) && pkRkPart.isEmpty();

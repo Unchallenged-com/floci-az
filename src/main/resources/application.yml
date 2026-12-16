@@ -170,7 +170,8 @@ floci-az:
     # strict-data-roles: true       # FLOCI_AZ_PARITY_OVERRIDES_STRICT_DATA_ROLES; default on from strict.
     #                               # A data-plane request with an Entra token is 403 unless its principal, or a
     #                               # group it belongs to, holds a role at the resource or above whose data
-    #                               # actions cover it (today: App Configuration)
+    #                               # actions cover it (today: App Configuration, and Blob, Queue and Table
+    #                               # with strict-storage-access)
     # strict-arm-roles: true        # FLOCI_AZ_PARITY_OVERRIDES_STRICT_ARM_ROLES; default on from strict.
     #                               # An ARM request is 403 AuthorizationFailed unless its caller, or a group
     #                               # it belongs to, holds a role at the request's scope or above whose

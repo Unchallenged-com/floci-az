@@ -13,6 +13,7 @@ import io.floci.az.core.auth.StorageSasAuthorization;
 import io.floci.az.core.auth.StorageSasToken;
 import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.az.services.entra.TokenValidator;
+import io.floci.az.services.storageaccounts.StorageDataRoles;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -50,13 +51,15 @@ public class BlobAccessGate {
     private final EmulatorConfig config;
     private final StorageSasAuthorization sasAuthorization;
     private final TokenValidator tokenValidator;
+    private final StorageDataRoles dataRoles;
 
     @Inject
     public BlobAccessGate(EmulatorConfig config, StorageSasAuthorization sasAuthorization,
-                          TokenValidator tokenValidator) {
+                          TokenValidator tokenValidator, StorageDataRoles dataRoles) {
         this.config = config;
         this.sasAuthorization = sasAuthorization;
         this.tokenValidator = tokenValidator;
+        this.dataRoles = dataRoles;
     }
 
     /**
@@ -89,7 +92,7 @@ public class BlobAccessGate {
             return sasRefusal(request, auth, container, blob);
         }
         if (auth.type() == AuthType.BEARER) {
-            return bearerRefusal(request);
+            return bearerRefusal(request, container, blob);
         }
         return anonymousRefusal(request, container, blob, publicLevel, () -> noAuthenticationInformation(request));
     }
@@ -358,12 +361,18 @@ public class BlobAccessGate {
         return sasAuthorization.authorizeRenameSource(request, source.filesystem(), source.path(), token);
     }
 
-    private Optional<Response> bearerRefusal(AzureRequest request) {
+    /** The token's check, then, under {@code strict-data-roles}, its principal's role ({@link BlobRoleActions}). */
+    private Optional<Response> bearerRefusal(AzureRequest request, String container, String blob) {
         Set<String> audiences =
                 StorageAudiences.forRequest(request, config.cloud().defaultCloud(), CloudSuffix.BLOB, CloudSuffix.DFS);
-        return tokenValidator.validate(request.headers().getHeaderString("Authorization"), audiences::contains)
-                .map(rejection -> StorageAccessRefusal.invalidAuthenticationInfo(
-                        rejection.message(), StorageChallenge.header(request, config)).toXml());
+        Optional<Response> invalid =
+                tokenValidator.validate(request.headers().getHeaderString("Authorization"), audiences::contains)
+                        .map(rejection -> StorageAccessRefusal.invalidAuthenticationInfo(
+                                rejection.message(), StorageChallenge.header(request, config)).toXml());
+        if (invalid.isPresent()) {
+            return invalid;
+        }
+        return dataRoles.refusal(request, BlobRoleActions.of(request, container, blob)).map(StorageAccessRefusal::toXml);
     }
 
     /**
