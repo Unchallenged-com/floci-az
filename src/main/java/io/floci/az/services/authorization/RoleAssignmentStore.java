@@ -29,6 +29,11 @@ import java.util.function.Supplier;
 public class RoleAssignmentStore {
 
     static final String STORE = "authorization";
+    /**
+     * Internal: the tenant an assignment at a management group or the tenant root was made in. floci-az keeps one
+     * management-group hierarchy per tenant, and those scopes' ids do not name the tenant. Never answered.
+     */
+    static final String TENANT_KEY = "_tenant";
 
     /** One role assignment: the ARM body the handler answers with. */
     @RegisterForReflection

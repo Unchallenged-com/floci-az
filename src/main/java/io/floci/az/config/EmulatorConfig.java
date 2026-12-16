@@ -254,6 +254,16 @@ public interface EmulatorConfig extends FlociCoreConfig {
     }
 
     /**
+     * Whether a data-plane request made with an Entra token is served only when its principal, or a group it belongs
+     * to, holds a role at the resource or a scope above it whose data actions cover the request. Today the App
+     * Configuration data plane checks it. On from {@code parity: strict};
+     * {@code parity-overrides.strict-data-roles} overrides it either way.
+     */
+    default boolean strictDataRoles() {
+        return parityOverrides().strictDataRoles().orElse(parity().includes(ParityLevel.STRICT));
+    }
+
+    /**
      * {@code floci-az.parity-overrides}: each switch is unset by default and then follows {@link #parity()}.
      * Later phases add their own switches here.
      */
@@ -305,6 +315,9 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         /** Default: on from {@code parity: strict}. Read through {@link EmulatorConfig#strictAppConfigKeys()}. */
         Optional<Boolean> strictAppConfigKeys();
+
+        /** Default: on from {@code parity: strict}. Read through {@link EmulatorConfig#strictDataRoles()}. */
+        Optional<Boolean> strictDataRoles();
     }
 
     /** The cloud a tenant lives in when nothing else names one. */

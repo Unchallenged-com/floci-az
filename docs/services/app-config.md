@@ -42,7 +42,7 @@ in the emulator.
 
 !!! note "Out of scope (future work)"
     Dedicated `Check*` HEAD operations with full header parity, problem+json bodies on every non-404
-    error path, snapshot retention/expiry enforcement, and Entra RBAC roles (`App Configuration Data Reader`/`Owner`).
+    error path, and snapshot retention/expiry enforcement.
 
 ## Management plane (Microsoft.AppConfiguration)
 
@@ -80,7 +80,8 @@ from `parity: strict`) a request is served only when:
   one of the store's current access keys (`Credential` is the key's id, `SignedHeaders` includes `x-ms-date` or
   `Date`, `host` and `x-ms-content-sha256`, the date is within 15 minutes); or
 - it carries a Bearer token the emulator's Entra issued for `https://appconfig.azure.com` or `https://azconfig.io`
-  (their national counterparts in the other clouds), in the tenant of the store's subscription. No role is checked.
+  (their national counterparts in the other clouds), in the tenant of the store's subscription. Its role is checked
+  only with `parity-overrides.strict-data-roles` (see [Data roles](#data-roles)).
 
 The refusals are Learn's, with no body:
 
@@ -108,6 +109,34 @@ The HMAC `WWW-Authenticate` reads `HMAC-SHA256 error="invalid_token" error_descr
 Gaps: `x-ms-content-sha256` is checked as a signed header, not against the body (Learn names no refusal for a
 mismatch); a data-plane account with no `configurationStores` resource has no keys, so only a Bearer token reaches
 it; the per-store audience `https://{store}.azconfig.io`, which neither SDK asks for, is not accepted.
+
+### Data roles
+
+With `parity-overrides.strict-data-roles` (on from `parity: strict`), a request with a Bearer token is served only
+when the token's principal (its `oid`), or a group it belongs to, directly or through other groups, holds a role at
+the store, its resource group, its subscription, a management group above it or the tenant root, whose
+`DataActions` minus `NotDataActions` include the request's data action. The actions are Learn's (Authorization in
+Azure App Configuration, Microsoft Entra ID):
+
+| Request | Data action |
+|---|---|
+| `GET`, `HEAD` on `kv`, `keys`, `labels`, `revisions` | `Microsoft.AppConfiguration/configurationStores/keyValues/read` |
+| `PUT` on `kv`, `PUT` and `DELETE` on `locks` | `.../keyValues/write` |
+| `DELETE` on `kv` | `.../keyValues/delete` |
+| `GET`, `HEAD` on `snapshots`, `operations` | `.../snapshots/read` |
+| `PUT` on `snapshots` | `.../snapshots/write` |
+| `PATCH` on `snapshots` (archive, recover) | `.../snapshots/archive/action` |
+
+App Configuration Data Reader (`*/read`) reads; App Configuration Data Owner (`*/read`, `*/write`, `*/delete`,
+`*/action`) also writes. Owner, Contributor and the other control-plane roles hold no data action. A request
+without the role is `403`, with no body, as Learn shows it. An access key is not a role: HMAC requests are not
+checked.
+
+Gaps: Learn names no data action for a lock or for `operations`, so a lock is a key-value write and `operations` a
+snapshot read; with only the two built-in data roles this changes nothing. A data-plane account with no
+`configurationStores` resource has no scope to hold a role at, so every Bearer request to it is `403`. Group
+membership is read from the directory at each request, where Azure reads it from the token; an assignment applies
+at once, where Azure allows up to 15 minutes. Deny assignments and conditions are not evaluated.
 
 ## Endpoint
 
