@@ -2,6 +2,7 @@ package io.floci.az.services.cosmos;
 
 import io.floci.az.config.EmulatorConfig;
 import io.floci.az.core.AzureRequest;
+import io.floci.az.core.auth.BearerClaims;
 import io.floci.az.core.auth.TokenTenantHint;
 import io.floci.az.services.entra.TokenValidator;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -36,8 +37,8 @@ import java.util.Set;
  *
  * <p>An Entra token must be signed by this emulator, within its lifetime, and issued for
  * {@code https://cosmos.azure.com} (the SDKs' default scope) or for the account's own endpoint origin, which the SDKs
- * ask for first, by the tenant of the account's subscription when the account is an ARM resource. No role is
- * checked. Resource tokens are refused: the emulator serves no users or permissions to issue them.
+ * ask for first, by the tenant of the account's subscription when the account is an ARM resource. Resource
+ * tokens are refused: the emulator serves no users or permissions to issue them.
  *
  * <p>What locks an account down to Entra ID, as Learn's "Connect to Azure Cosmos DB for NoSQL using role-based access
  * control and Microsoft Entra ID" and "Troubleshoot forbidden exceptions" describe it, with the messages of the
@@ -53,6 +54,12 @@ import java.util.Set;
  *   <li>A token from another tenant than the account's: {@code 401}, sub-status {@code 5007}
  *       ({@code AadTokenInvalidIssuer}), with the emulator's message.</li>
  * </ul>
+ *
+ * <p>With {@code parity-overrides.strict-data-roles}, the token's principal must also hold the data action the request
+ * needs ({@link CosmosDataRoles}): {@code 403} with the service's {@code AadAuthRequestBlocked} message, sub-status
+ * {@code 5301} ({@code RbacUnauthorizedMetadataRequest}) for {@code readMetadata} and {@code 5302}
+ * ({@code RbacUnauthorizedNameBasedDataRequest}) for the rest; reading the account needs {@code readMetadata} at any
+ * scope, refused with {@code AadAuthDatabaseAccountRequestBlocked}.
  */
 @ApplicationScoped
 public class CosmosAccess {
@@ -70,6 +77,12 @@ public class CosmosAccess {
             "Local Authorization is disabled. Use an AAD token to authorize all requests.";
     private static final String NOT_AUTHORIZED_BY_AAD = "Request blocked by Auth %s : The given request [%s %s] cannot"
             + " be authorized by AAD token in data plane. Learn more: https://aka.ms/cosmos-native-rbac.";
+    private static final String BLOCKED = "Request blocked by Auth %s : Request is blocked because principal [%s] does"
+            + " not have required RBAC permissions to perform action [%s] on resource [%s]. Learn more:"
+            + " https://aka.ms/cosmos-native-rbac.";
+    private static final String ACCOUNT_READ_BLOCKED = "Request blocked by Auth %s : Request for Read DatabaseAccount is"
+            + " blocked because principal [%s] does not have required RBAC permissions to perform action [%s] on any"
+            + " scope. Learn more: https://aka.ms/cosmos-native-rbac.";
     private static final String COSMOS_AUDIENCE = "https://cosmos.azure.com";
     /** The resource types whose writes are data operations: items, and conflicts, deleted by manageConflicts. */
     private static final Set<String> DATA_RESOURCE_TYPES = Set.of("docs", "conflicts");
@@ -84,14 +97,16 @@ public class CosmosAccess {
     private final CosmosAccountKeys keys;
     private final TokenValidator tokens;
     private final CosmosArmService accounts;
+    private final CosmosDataRoles roles;
 
     @Inject
     public CosmosAccess(EmulatorConfig config, CosmosAccountKeys keys, TokenValidator tokens,
-                        CosmosArmService accounts) {
+                        CosmosArmService accounts, CosmosDataRoles roles) {
         this.config = config;
         this.keys = keys;
         this.tokens = tokens;
         this.accounts = accounts;
+        this.roles = roles;
     }
 
     /** The refusal for a data-plane request of {@code account}, or empty when it may be served. */
@@ -148,7 +163,21 @@ public class CosmosAccess {
             return refuse(req, 403, "Forbidden", 5300, String.format(NOT_AUTHORIZED_BY_AAD, account,
                     req.method().toUpperCase(Locale.ROOT), "/" + pathOf(req)));
         }
-        return Optional.empty();
+        return config.strictDataRoles() ? roleRefusal(req, account, authorization, tokenTenant, settings)
+                : Optional.empty();
+    }
+
+    /** {@code strict-data-roles}: the token's principal must hold the data action the request needs. */
+    private Optional<Refusal> roleRefusal(AzureRequest req, String account, String authorization, String tenant,
+                                          Optional<CosmosArmService.AccountAccess> settings) {
+        CosmosDataRoles.Need need = CosmosDataRoles.need(req, pathOf(req));
+        String principal = BearerClaims.parse(authorization).oid();
+        if (settings.isPresent() && roles.allows(settings.get().id(), tenant, principal, need)) {
+            return Optional.empty();
+        }
+        String message = need.anyScope() ? String.format(ACCOUNT_READ_BLOCKED, account, principal, need.dataAction())
+                : String.format(BLOCKED, account, principal, need.dataAction(), need.scope());
+        return refuse(req, 403, "Forbidden", need.metadata() ? 5301 : 5302, message);
     }
 
     /**

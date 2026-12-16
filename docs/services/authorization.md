@@ -13,7 +13,8 @@ management group, a subscription, a resource group and any resource.
 > groups, transitively, at the store or a scope above it, `DataActions` minus `NotDataActions`; see
 > [App Configuration data roles](app-config.md#data-roles). Deny assignments and conditions are not evaluated,
 > group membership is read from the directory at each request rather than from the token, and an assignment
-> applies at once.
+> applies at once. The Cosmos DB NoSQL data plane checks its own data-plane roles (`sqlRoleAssignments`), not
+> these; see [Cosmos DB data roles](cosmos.md#data-roles).
 
 > **HTTP-only, no Docker.** Assignments are kept in the `authorization` store, which follows the global
 > `storage.mode`, so they survive a restart in a persistent mode. They are keyed by their lowercased id.

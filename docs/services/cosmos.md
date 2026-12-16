@@ -77,6 +77,8 @@ Default endpoint: `http://localhost:4577/devstoreaccount1-cosmos`
 | List accounts in a resource group or a subscription | `databaseAccounts` |
 | Keys, read-only keys, connection strings | `databaseAccounts/{account}/listKeys`, `readonlykeys`, `listConnectionStrings` |
 | Regenerate a key (`keyKind`: `primary`, `secondary`, `primaryReadonly`, `secondaryReadonly`) | `databaseAccounts/{account}/regenerateKey` |
+| Get, list the built-in data-plane role definitions | `databaseAccounts/{account}/sqlRoleDefinitions[/{id}]` |
+| Create or replace, get, list, delete a data-plane role assignment | `databaseAccounts/{account}/sqlRoleAssignments[/{id}]` |
 | Create, get, list, delete a SQL database | `databaseAccounts/{account}/sqlDatabases[/{db}]` |
 | Create or replace, get, list, delete a SQL container | `databaseAccounts/{account}/sqlDatabases/{db}/containers[/{c}]` |
 | Read or set throughput | `.../sqlDatabases/{db}[/containers/{c}]/throughputSettings/default` |
@@ -159,7 +161,7 @@ By default the data plane serves any `Authorization` header. With `floci-az.pari
 | Authorization | Served when |
 |---|---|
 | `type=master&ver=1.0&sig=...` (URL-encoded) | One of the account's current keys signed the request, as [Access control on Azure Cosmos DB resources](https://learn.microsoft.com/en-us/rest/api/cosmos-db/access-control-on-cosmosdb-resources) builds the token; a read-only key signs only reads (GET, HEAD, a query or a query plan) |
-| `type=aad&ver=1.0&sig=<token>` | The token is one this emulator's Entra issued for `https://cosmos.azure.com` or for the account endpoint's origin, within its lifetime, in the tenant of the account's subscription (an account only the data plane has takes any tenant), and the request is a data operation. No role is checked |
+| `type=aad&ver=1.0&sig=<token>` | The token is one this emulator's Entra issued for `https://cosmos.azure.com` or for the account endpoint's origin, within its lifetime, in the tenant of the account's subscription (an account only the data plane has takes any tenant), and the request is a data operation. Its role is checked only with `strict-data-roles` ([Data roles](#data-roles)) |
 
 An account the management plane never listed keys for is signed with the emulator key. An account whose
 `properties.disableLocalAuth` is `true` refuses every master key, as
@@ -195,6 +197,61 @@ tenant or otherwise, is not documented. Reading throughput (`offers`) with an En
 documents whether Azure refuses it. The request date is not compared with the clock, as nothing documents a window for Cosmos DB.
 Resource tokens are refused: floci-az serves no users or permissions to issue them. The MongoDB, Cassandra, Gremlin,
 PostgreSQL and Table APIs are not checked.
+
+## Data roles
+
+Cosmos DB for NoSQL has its own data-plane role-based access control, distinct from Azure RBAC
+([data plane security reference](https://learn.microsoft.com/en-us/azure/cosmos-db/reference-data-plane-security)):
+an Azure role assignment, Owner included, grants no data action here. Every account has the two built-in role
+definitions, under `sqlRoleDefinitions`:
+
+| Role | Id | Data actions (`Microsoft.DocumentDB/databaseAccounts/...`) |
+|---|---|---|
+| Cosmos DB Built-in Data Reader | `00000000-0000-0000-0000-000000000001` | `readMetadata`, `sqlDatabases/containers/items/read`, `sqlDatabases/containers/executeQuery`, `sqlDatabases/containers/readChangeFeed` |
+| Cosmos DB Built-in Data Contributor | `00000000-0000-0000-0000-000000000002` | `readMetadata`, `sqlDatabases/containers/*`, `sqlDatabases/containers/items/*` |
+
+A role assignment (`sqlRoleAssignments/{id}`, `properties.roleDefinitionId`, `scope` and `principalId`) gives one to
+a principal or a group at the account (`/` or the account's id), a database (`/dbs/{db}`) or a container
+(`/dbs/{db}/colls/{c}`), relative or prefixed with the account's id; it covers what is under its scope. A PUT
+answers `200` with the assignment, a DELETE `200`, or `204` when there was none.
+
+With `floci-az.parity-overrides.strict-data-roles` (on from `parity: strict`) and `strict-cosmos-keys`, a request
+with an Entra token is served only when its principal, or a group it belongs to, holds the data action it needs:
+
+| Request | Data action | At |
+|---|---|---|
+| Read the account (`GET /`) | `readMetadata` | any scope of the account |
+| The database feed, offers, a database, its container feed | `readMetadata` | the account, the database |
+| A container, its partition key ranges, scripts | `readMetadata` | the container |
+| Read an item | `items/read` | the container |
+| Query items, read the item feed | `executeQuery` | the container |
+| Read the change feed (`A-IM: Incremental feed`) | `readChangeFeed` | the container |
+| Create, upsert (`x-ms-documentdb-is-upsert`), replace or patch, delete an item | `items/create`, `items/upsert`, `items/replace`, `items/delete` | the container |
+| Run a stored procedure | `executeStoredProcedure` | the container |
+| A conflict | `manageConflicts` | the container |
+
+A refusal is `403` with code `Forbidden`, sub-status `5301` for `readMetadata` and `5302` otherwise (the SDKs'
+`SubStatusCodes`), and the service's message:
+`Request blocked by Auth {account} : Request is blocked because principal [{oid}] does not have required RBAC
+permissions to perform action [{action}] on resource [{scope}]. Learn more: https://aka.ms/cosmos-native-rbac.`,
+or, to read the account, `... Request for Read DatabaseAccount is blocked because principal [{oid}] does not have
+required RBAC permissions to perform action [Microsoft.DocumentDB/databaseAccounts/readMetadata] on any scope. ...`.
+Master keys are not roles: a request signed with one is not checked.
+
+How it departs from Azure:
+
+- Custom role definitions are not served: a PUT on `sqlRoleDefinitions` answers `405`, and an assignment must name
+  one of the two built-in definitions (`400` otherwise, in the emulator's words, as are the other assignment
+  refusals). An assignment applies at once and keeps its scope as sent.
+- Learn names no action for reading an item feed without a query, patching an item or a transactional batch: they
+  need `executeQuery`, `items/replace` and `items/create`. With the built-in roles only a read-only batch is answered
+  differently from Azure, which may check each operation.
+- The scope a refusal names, beyond the account's `/`, is written as the request's database or container path; the
+  records seen show only `/`. Azure adds "This could be because the user's group memberships were not present in the
+  AAD token." to some refusals; floci-az reads groups from the directory and never adds it.
+- Group membership is read from the directory at each request, not from the token.
+- Learn does not say which action reads offers or a script; here `readMetadata`, which both built-in roles hold.
+- An account only the data plane has holds no assignment, so every Entra request to it is refused.
 
 > [!NOTE]
 > **Port difference by SDK:** The **Java SDK** enforces TLS in gateway mode and cannot use plain HTTP, so it connects
