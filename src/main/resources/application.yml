@@ -159,6 +159,10 @@ floci-az:
     #                               # not match or that does not grant the operation, and a Bearer token the
     #                               # emulator's Entra did not issue for storage. An ARM storage account that
     #                               # leaves allowBlobPublicAccess unset counts as false (Azure's default)
+    # strict-cosmos-keys: true      # FLOCI_AZ_PARITY_OVERRIDES_STRICT_COSMOS_KEYS; default on from strict.
+    #                               # The Cosmos DB NoSQL data plane is 401 Unauthorized for a master key token
+    #                               # none of the account's current keys signed (a read-only key signs reads only)
+    #                               # and for an Entra token the emulator did not issue for Cosmos DB
     # strict-locations: true        # FLOCI_AZ_PARITY_OVERRIDES_STRICT_LOCATIONS; default on from strict.
     #                               # A resource PUT naming a location the cloud does not offer is
     #                               # 400 NoRegisteredProviderFound

@@ -197,6 +197,16 @@ public interface EmulatorConfig {
     }
 
     /**
+     * Whether the Cosmos DB NoSQL data plane checks its caller: a master key token must be signed by one of the
+     * account's current keys, a read-only key for a read only, and an Entra token ({@code type=aad}) must be one this
+     * emulator issued for Cosmos DB. On from {@code parity: strict}; {@code parity-overrides.strict-cosmos-keys}
+     * overrides it either way.
+     */
+    default boolean strictCosmosKeys() {
+        return parityOverrides().strictCosmosKeys().orElse(parity().includes(ParityLevel.STRICT));
+    }
+
+    /**
      * Whether the Blob, Queue and Table data planes refuse a Shared Key, Shared Key Lite or account SAS request that
      * none of the account's current keys signed, or a Shared Key request dated more than 15 minutes ago, and whether
      * the Queue and Table data planes refuse a SAS outside its start and expiry time. On from
@@ -277,6 +287,9 @@ public interface EmulatorConfig {
 
         /** Default: on from {@code parity: strict}. Read through {@link EmulatorConfig#strictStorageAccess()}. */
         Optional<Boolean> strictStorageAccess();
+
+        /** Default: on from {@code parity: strict}. Read through {@link EmulatorConfig#strictCosmosKeys()}. */
+        Optional<Boolean> strictCosmosKeys();
     }
 
     /** The cloud a tenant lives in when nothing else names one. */

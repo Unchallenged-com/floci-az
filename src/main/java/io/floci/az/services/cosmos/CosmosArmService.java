@@ -46,7 +46,7 @@ import java.util.UUID;
  *
  * <pre>
  *   PUT/GET/PATCH/DELETE .../databaseAccounts/{a}           GET .../databaseAccounts (resource group or subscription)
- *   POST                 .../databaseAccounts/{a}/listKeys | readonlykeys | listConnectionStrings
+ *   POST                 .../databaseAccounts/{a}/listKeys | readonlykeys | listConnectionStrings | regenerateKey
  *   GET                  .../databaseAccounts/{a}/readonlykeys
  *   PUT/GET/DELETE       .../databaseAccounts/{a}/sqlDatabases/{db}                  GET .../sqlDatabases
  *   PUT/GET/DELETE       .../sqlDatabases/{db}/containers/{c}                         GET .../containers
@@ -62,8 +62,8 @@ import java.util.UUID;
  *       the {@code documentEndpoint} every location answers. Its databases and containers are the data plane's own
  *       records, so one created through either plane is seen by the other. Only what the data plane does not model
  *       (the options of a PUT, the partition key version it was sent, throughput) is kept beside them.</li>
- *   <li>Every account answers the well-known Cosmos DB emulator key, and keys are not checked. Keys cannot be
- *       regenerated.</li>
+ *   <li>An account's primary key starts as the well-known Cosmos DB emulator key; its other keys are random
+ *       ({@link CosmosAccountKeys}). The data plane checks them only under {@code strict-cosmos-keys}.</li>
  *   <li>Throughput is stored, never enforced. An account created serverless has none, as in Azure.</li>
  *   <li>Only the NoSQL API is served: an account of another kind is stored and answered, but its Mongo, Cassandra,
  *       Gremlin and Table resources are not.</li>
@@ -89,8 +89,8 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
     private static final String THROUGHPUT_NAME = "default";
 
     /**
-     * The well-known key of the Cosmos DB emulator, which every account answers. The data plane checks no key, so
-     * any key would open it; this one is what Azure's own emulator documents, and what the SDKs' samples carry.
+     * The well-known key of the Cosmos DB emulator, every account's primary key until it is regenerated: what Azure's
+     * own emulator documents, and what the SDKs' samples carry.
      */
     public static final String EMULATOR_KEY =
             "C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==";
@@ -111,14 +111,16 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
     private final CloudDefaults defaults;
     private final CosmosHandler dataPlane;
     private final ArmIdentities identities;
+    private final CosmosAccountKeys keys;
     private final ArmResourceStore<Map<String, Object>> accounts;
     /** What database and container PUTs sent that the data plane does not keep. */
     private final ChildSettings settings;
 
     @Inject
     public CosmosArmService(EmulatorConfig config, StorageFactory storageFactory, CloudDefaults defaults,
-                            CosmosHandler dataPlane, ArmIdentities identities) {
+                            CosmosHandler dataPlane, ArmIdentities identities, CosmosAccountKeys keys) {
         this.config = config;
+        this.keys = keys;
         this.identities = identities;
         this.defaults = defaults;
         this.dataPlane = dataPlane;
@@ -229,7 +231,7 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
 
     private static boolean isAccountAction(String segment) {
         return segment.equalsIgnoreCase("listKeys") || segment.equalsIgnoreCase("readonlykeys")
-                || segment.equalsIgnoreCase("listConnectionStrings");
+                || segment.equalsIgnoreCase("listConnectionStrings") || segment.equalsIgnoreCase("regenerateKey");
     }
 
     /**
@@ -338,6 +340,7 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
             ArmResourceId stored = ArmResourceId.parse(idOf(account)).orElseThrow();
             dataPlane.dropAccount(dataPlaneAccount(String.valueOf(account.get("name"))));
             settings.deleteAccount(dataPlaneAccount(String.valueOf(account.get("name"))));
+            keys.forget(dataPlaneAccount(String.valueOf(account.get("name"))));
             accounts.delete(id);
             LOG.infov("ARM: deleted Cosmos DB account {0}", idOf(account));
         }
@@ -371,37 +374,55 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
         if (account.isEmpty()) {
             return notFound(id, "databaseAccounts");
         }
+        String dataAccount = dataPlaneAccount(String.valueOf(account.get().get("name")));
         return switch (action) {
-            case "listkeys" -> ok(keys(true));
-            case "readonlykeys" -> ok(keys(false));
-            default -> ok(Map.of("connectionStrings", connectionStrings(req, account.get())));
+            case "listkeys" -> ok(keys(dataAccount, true));
+            case "readonlykeys" -> ok(keys(dataAccount, false));
+            case "regeneratekey" -> regenerateKey(req, dataAccount);
+            default -> ok(Map.of("connectionStrings", connectionStrings(req, dataAccount)));
         };
     }
 
     /** {@code DatabaseAccounts_ListKeys} with the read-write keys, {@code ListReadOnlyKeys} without. */
-    private static Map<String, Object> keys(boolean readWrite) {
-        Map<String, Object> keys = new LinkedHashMap<>();
-        if (readWrite) {
-            keys.put("primaryMasterKey", EMULATOR_KEY);
-            keys.put("secondaryMasterKey", EMULATOR_KEY);
+    private Map<String, Object> keys(String dataAccount, boolean readWrite) {
+        Map<String, Object> listed = new LinkedHashMap<>();
+        keys.keys(dataAccount).forEach((kind, value) -> {
+            if (readWrite || kind.readOnly()) {
+                listed.put(kind.property(), value);
+            }
+        });
+        return listed;
+    }
+
+    /**
+     * {@code DatabaseAccounts_RegenerateKey}: replaces the key {@code keyKind} names. Long-running in Azure; done
+     * here before the {@code 200}, which has no body.
+     */
+    private Response regenerateKey(AzureRequest req, String dataAccount) {
+        Object keyKind = ArmJson.parseBodyStrict(req).get("keyKind");
+        Optional<CosmosAccountKeys.Kind> kind = CosmosAccountKeys.Kind.of(keyKind == null ? null : keyKind.toString());
+        if (kind.isEmpty()) {
+            throw new Invalid("keyKind must be one of primary, secondary, primaryReadonly, secondaryReadonly.");
         }
-        keys.put("primaryReadonlyMasterKey", EMULATOR_KEY);
-        keys.put("secondaryReadonlyMasterKey", EMULATOR_KEY);
-        return keys;
+        keys.regenerate(dataAccount, kind.get());
+        return Response.ok().build();
     }
 
     /** {@code DatabaseAccounts_ListConnectionStrings}: the four SQL connection strings, as Azure describes them. */
-    private static List<Map<String, Object>> connectionStrings(AzureRequest req, Map<String, Object> account) {
-        String endpoint = CosmosHandler.accountEndpoint(req, dataPlaneAccount(String.valueOf(account.get("name"))));
-        String connectionString = "AccountEndpoint=" + endpoint + ";AccountKey=" + EMULATOR_KEY + ";";
+    private List<Map<String, Object>> connectionStrings(AzureRequest req, String dataAccount) {
+        String endpoint = CosmosHandler.accountEndpoint(req, dataAccount);
+        Map<CosmosAccountKeys.Kind, String> current = keys.keys(dataAccount);
         List<Map<String, Object>> strings = new ArrayList<>();
-        for (String[] entry : new String[][] {
-                {"Primary SQL Connection String", "Primary"},
-                {"Secondary SQL Connection String", "Secondary"},
-                {"Primary Read-Only SQL Connection String", "PrimaryReadonly"},
-                {"Secondary Read-Only SQL Connection String", "SecondaryReadonly"}}) {
+        for (Object[] entry : new Object[][] {
+                {"Primary SQL Connection String", "Primary", CosmosAccountKeys.Kind.PRIMARY},
+                {"Secondary SQL Connection String", "Secondary", CosmosAccountKeys.Kind.SECONDARY},
+                {"Primary Read-Only SQL Connection String", "PrimaryReadonly",
+                    CosmosAccountKeys.Kind.PRIMARY_READONLY},
+                {"Secondary Read-Only SQL Connection String", "SecondaryReadonly",
+                    CosmosAccountKeys.Kind.SECONDARY_READONLY}}) {
             Map<String, Object> string = new LinkedHashMap<>();
-            string.put("connectionString", connectionString);
+            CosmosAccountKeys.Kind kind = (CosmosAccountKeys.Kind) entry[2];
+            string.put("connectionString", "AccountEndpoint=" + endpoint + ";AccountKey=" + current.get(kind) + ";");
             string.put("description", entry[0]);
             string.put("keyKind", entry[1]);
             string.put("type", "Sql");
