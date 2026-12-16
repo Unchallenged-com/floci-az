@@ -119,17 +119,20 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     private final EmulatorConfig config;
     /** The {@code Microsoft.DocumentDB} management plane; null in unit tests that build the handler by hand. */
     private final CosmosArmService arm;
+    /** The data plane's caller check; null for a handler built without CDI. */
+    private final CosmosAccess access;
 
     @Inject
-    public CosmosHandler(StorageFactory factory, EmulatorConfig config, CosmosArmService arm) {
+    public CosmosHandler(StorageFactory factory, EmulatorConfig config, CosmosArmService arm, CosmosAccess access) {
         this.config = config;
         this.store = factory.create(STORE);
         this.arm = arm;
+        this.access = access;
         factory.afterLoad(this::rekeyLegacyDocuments);
     }
 
     CosmosHandler(StorageFactory factory, EmulatorConfig config) {
-        this(factory, config, null);
+        this(factory, config, null, null);
     }
 
     @Override public String getServiceType()              { return "cosmos"; }
@@ -158,6 +161,15 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
         if (arm != null && req.armCall() != null
                 && ArmPaths.hasProvider("/" + path, CosmosArmSurface.NAMESPACE)) {
             return arm.handle(req);
+        }
+
+        if (access != null) {
+            String endpoint = accountEndpoint(req, req.accountName());
+            String origin = endpoint.substring(0, endpoint.indexOf('/', endpoint.indexOf("//") + 2));
+            Optional<CosmosAccess.Refusal> refusal = access.refusal(req, req.accountName(), origin);
+            if (refusal.isPresent()) {
+                return errorResponse(401, "Unauthorized", refusal.get().message());
+            }
         }
 
         String[] segs = path.isEmpty() ? new String[0] : path.split("/");

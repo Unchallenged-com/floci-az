@@ -76,6 +76,7 @@ Default endpoint: `http://localhost:4577/devstoreaccount1-cosmos`
 | Create or update, get, update (PATCH), delete an account | `databaseAccounts/{account}` |
 | List accounts in a resource group or a subscription | `databaseAccounts` |
 | Keys, read-only keys, connection strings | `databaseAccounts/{account}/listKeys`, `readonlykeys`, `listConnectionStrings` |
+| Regenerate a key (`keyKind`: `primary`, `secondary`, `primaryReadonly`, `secondaryReadonly`) | `databaseAccounts/{account}/regenerateKey` |
 | Create, get, list, delete a SQL database | `databaseAccounts/{account}/sqlDatabases[/{db}]` |
 | Create or replace, get, list, delete a SQL container | `databaseAccounts/{account}/sqlDatabases/{db}/containers[/{c}]` |
 | Read or set throughput | `.../sqlDatabases/{db}[/containers/{c}]/throughputSettings/default` |
@@ -96,9 +97,10 @@ and `items` are two containers, each with its own options and throughput.
 How it departs from Azure:
 
 - Every write finishes before the response: the body already reads `Succeeded` and no polling header is sent.
-- Every account answers the well-known emulator key
-  (`C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==`), and the data plane
-  checks no key. Keys cannot be regenerated.
+- An account's primary key starts as the well-known emulator key
+  (`C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==`); its secondary and
+  read-only keys are random. `regenerateKey` answers `200` once the key is replaced. The data plane checks the keys
+  only with `parity-overrides.strict-cosmos-keys` ([Authentication](#authentication)).
 - Throughput is stored and answered, never enforced. A database or container created without throughput answers
   `404` on `throughputSettings/default`, as one sharing its database's throughput does in Azure.
 - Only the NoSQL API is served. An account of another kind is stored, but its MongoDB, Cassandra, Gremlin and Table
@@ -146,7 +148,35 @@ How it departs from Azure:
     ```
 
 > [!TIP]
-> Any key is accepted: the well-known Cosmos DB emulator key above works out of the box with all SDKs.
+> Any key is accepted by default: the well-known Cosmos DB emulator key above works out of the box with all SDKs.
+> With `parity-overrides.strict-cosmos-keys` it still does, until the account's primary key is regenerated.
+
+## Authentication
+
+By default the data plane serves any `Authorization` header. With `floci-az.parity-overrides.strict-cosmos-keys`
+(on from `parity: strict`), the NoSQL data plane serves a request only with one of these:
+
+| Authorization | Served when |
+|---|---|
+| `type=master&ver=1.0&sig=...` (URL-encoded) | One of the account's current keys signed the request, as [Access control on Azure Cosmos DB resources](https://learn.microsoft.com/en-us/rest/api/cosmos-db/access-control-on-cosmosdb-resources) builds the token; a read-only key signs only reads (GET, HEAD, a query or a query plan) |
+| `type=aad&ver=1.0&sig=<token>` | The token is one this emulator's Entra issued for `https://cosmos.azure.com` or for the account endpoint's origin, within its lifetime. No role is checked |
+
+An account the management plane never listed keys for is signed with the emulator key. Every refusal is
+`401` with code `Unauthorized`:
+
+| Request | Message |
+|---|---|
+| No `Authorization` header | `Required Header authorization is missing. Ensure a valid Authorization token is passed.` |
+| A master key token without `x-ms-date` or `Date` | `Authorization token mandates Date headers. Please pass in RFC 1123 style date format.` |
+| A key that is not one of the account's, a read-only key for a write, a resource token | `The input authorization token can't serve the request. ... Server used the following payload to sign: '...'` |
+| An Entra token that is not the emulator's, has expired or names another audience | The reason, in the emulator's words |
+
+The messages are those of the Cosmos DB service's resource strings, and Learn's
+[Troubleshoot unauthorized exceptions](https://learn.microsoft.com/en-us/azure/cosmos-db/troubleshoot-unauthorized)
+gives the same `401` for a read-only key used for a write. What Azure answers for a refused Entra token is not
+documented. The request date is not compared with the clock, as nothing documents a window for Cosmos DB.
+Resource tokens are refused: floci-az serves no users or permissions to issue them. The MongoDB, Cassandra, Gremlin,
+PostgreSQL and Table APIs are not checked.
 
 > [!NOTE]
 > **Port difference by SDK:** The **Java SDK** enforces TLS in gateway mode and cannot use plain HTTP, so it connects
