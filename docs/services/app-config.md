@@ -96,11 +96,18 @@ The refusals are Learn's, with no body:
 | A token not issued by the emulator for App Configuration | `401`, `WWW-Authenticate: HMAC-SHA256, Bearer error="invalid_token", error_description="Authorization token failed validation"` |
 | A token of another tenant | `401`, the same header with Learn's wrong-issuer description |
 
+The official SDKs sign as Azure accepts them: azure-data-appconfiguration (Java) signs `Host;Date;x-ms-content-sha256`
+and sends `Host` without the port; azure-appconfiguration (Python) signs the URL's host with its port, signs the
+path relative to the store's endpoint (here without `/{store}-appconfig`; on Azure the endpoint is the host's root,
+so the two are the same) and dates the request `%b, %d %Y %H:%M:%S.%f GMT` rather than RFC 1123. floci-az accepts
+both paths and both dates. Both ask Entra for
+`https://appconfig.azure.com/.default` on an endpoint that is not an Azure host.
+
 The HMAC `WWW-Authenticate` reads `HMAC-SHA256 error="invalid_token" error_description="...", Bearer`.
 
 Gaps: `x-ms-content-sha256` is checked as a signed header, not against the body (Learn names no refusal for a
 mismatch); a data-plane account with no `configurationStores` resource has no keys, so only a Bearer token reaches
-it; the per-store audience `https://{store}.azconfig.io` is not accepted.
+it; the per-store audience `https://{store}.azconfig.io`, which neither SDK asks for, is not accepted.
 
 ## Endpoint
 
