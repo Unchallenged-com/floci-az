@@ -18,9 +18,13 @@ final class Scopes {
                 : new LinkedHashSet<>(Arrays.asList(scope.trim().split("\\s+")));
     }
 
-    /** v2.0 client_credentials scope is {@code {resource}/.default}; the audience is the resource. */
+    /**
+     * v2.0 client_credentials scope is {@code {resource}/.default}; the audience is the resource. MSAL sends
+     * {@code openid profile offline_access} with it, in no set order: those name no resource.
+     */
     static String clientCredentialsAudience(String scope, String baseUrl) {
-        String first = firstScope(scope, baseUrl);
+        String first = values(scope).stream().filter(value -> !OIDC_RESERVED.contains(value)).findFirst()
+                .orElse(firstScope(scope, baseUrl));
         if (first.endsWith("/.default")) {
             return first.substring(0, first.length() - "/.default".length());
         }

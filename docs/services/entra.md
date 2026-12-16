@@ -21,7 +21,9 @@ discovery document and JWKS. This replaces the previous static, unsigned-token s
 - **JWKS**: `/discovery/v2.0/keys` exposing the public signing key (`kty`, `use`, `alg`, `kid`,
   `n`, `e`) plus the self-signed cert chain (`x5c`, `x5t`)
 - **Grants**: `client_credentials`, `password` (ROPC), and `authorization_code` (auth code + PKCE),
-  v1.0 and v2.0 token shapes; `refresh_token` at the v2.0 token endpoint
+  v1.0 and v2.0 token shapes; `refresh_token` at the v2.0 token endpoint. A `client_credentials`
+  token's `aud` is the resource of its `{resource}/.default` scope; the `openid`, `profile`,
+  `email` and `offline_access` scopes MSAL sends with it are ignored, in whatever order they come
 - **Azure-shaped errors**: token errors return `error`, `error_description` (with the `AADSTS`
   code), `error_codes`, `trace_id`, `correlation_id`, `timestamp`, and `error_uri`
 - **Dev seed**: a default tenant, a well-known dev app registration, a dev user and a dev group
