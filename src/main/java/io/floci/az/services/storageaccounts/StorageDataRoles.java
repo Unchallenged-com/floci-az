@@ -91,14 +91,27 @@ public class StorageDataRoles {
      * {@code operation}; empty when {@code strict-data-roles} is off or the operation is not one the switch checks.
      */
     public Optional<StorageAccessRefusal> refusal(AzureRequest request, Optional<Operation> operation) {
+        return refusal(request, request.headers().getHeaderString("Authorization"), request.accountName(), operation);
+    }
+
+    /**
+     * As {@link #refusal(AzureRequest, Optional)}, for the principal of another accepted Bearer token on another
+     * account than the request's: the source of a copy, read with the request's own token or with the token of its
+     * {@code x-ms-copy-source-authorization}.
+     *
+     * @param authorization the {@code Bearer} header value whose principal is checked
+     * @param accountName the account {@code operation} is scoped in
+     */
+    public Optional<StorageAccessRefusal> refusal(AzureRequest request, String authorization, String accountName,
+                                                  Optional<Operation> operation) {
         if (!config.strictDataRoles() || operation.isEmpty()) {
             return Optional.empty();
         }
-        BearerClaims token = BearerClaims.parse(request.headers().getHeaderString("Authorization"));
+        BearerClaims token = BearerClaims.parse(authorization);
         String tenant = token.claims().getOrDefault("tid", "");
         CloudProfile cloud = request.scope() == null
                 ? CloudCatalog.forNameOrPublic(config.cloud().defaultCloud()) : request.scope().cloud();
-        Optional<String> account = names.owner(cloud, CloudSuffix.BLOB, request.accountName()).map(ArmResourceId::id);
+        Optional<String> account = names.owner(cloud, CloudSuffix.BLOB, accountName).map(ArmResourceId::id);
         if (account.isPresent()) {
             String scope = account.get() + operation.get().scope();
             boolean allowed = operation.get().anyOf().stream().anyMatch(actions -> actions.stream()

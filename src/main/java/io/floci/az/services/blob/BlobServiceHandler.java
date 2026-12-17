@@ -1863,7 +1863,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             return null;
         }
         if (sameAccount && auth != null && auth.type() == AuthType.BEARER) {
-            return null;
+            return copySourceRoleRefusal(request, request.headers().getHeaderString("Authorization"), source);
         }
         return cannotVerifyCopySourceSas(Response.Status.FORBIDDEN.getStatusCode());
     }
@@ -1912,7 +1912,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     "InvalidAuthenticationInfo", COPY_SOURCE_MALFORMED_MESSAGE);
         }
         if (accessGate.acceptsCopySourceBearer(request, source.account())) {
-            return null;
+            return copySourceRoleRefusal(request, authorization, source);
         }
         return copySourceRefused(request, Response.Status.UNAUTHORIZED.getStatusCode(), "InvalidAuthenticationInfo",
                 COPY_SOURCE_UNAUTHENTICATED_MESSAGE);
@@ -1996,6 +1996,20 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             response.header("x-ms-copy-source-error-code", sourceErrorCode);
         }
         return response.build();
+    }
+
+    /**
+     * Under {@code strict-data-roles}, the source read by a Bearer token whose principal holds no role allowing
+     * {@code blobs/read} on it. Recorded refusals of a copy source (2025, 2026) are {@code 403 CannotVerifyCopySource}
+     * carrying the message of the source's own refusal; the role refusal's message is
+     * {@code AuthorizationPermissionMismatch}'s.
+     */
+    private Response copySourceRoleRefusal(AzureRequest request, String authorization, CopySource source) {
+        if (accessGate.copySourceReadable(request, authorization, source.account(), source.container())) {
+            return null;
+        }
+        return cannotVerifyCopySource(Response.Status.FORBIDDEN.getStatusCode(),
+                StorageAccessRefusal.permissionMismatch().message());
     }
 
     private static Response cannotVerifyCopySourceSas(int status) {

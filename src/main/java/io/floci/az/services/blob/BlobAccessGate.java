@@ -376,6 +376,14 @@ public class BlobAccessGate {
     }
 
     /**
+     * Under {@code strict-data-roles}, whether the principal of {@code authorization}, a Bearer token already
+     * accepted, may read a copy's source blob ({@link BlobRoleActions#copySource}).
+     */
+    public boolean copySourceReadable(AzureRequest request, String authorization, String account, String container) {
+        return dataRoles.refusal(request, authorization, account, BlobRoleActions.copySource(container)).isEmpty();
+    }
+
+    /**
      * Whether the request's {@code x-ms-copy-source-authorization} carries a Bearer token that this emulator's Entra
      * issued for the source account's storage, in the cloud the request addresses. The From URL operations (Put Blob
      * From URL, Put Block From URL, Append Block From URL, Copy Blob From URL) read the source with it; Entra is the

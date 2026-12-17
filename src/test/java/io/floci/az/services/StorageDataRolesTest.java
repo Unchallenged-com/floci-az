@@ -169,6 +169,55 @@ class StorageDataRolesTest {
     }
 
     @Test
+    void aCopyWithinTheAccountNeedsReadOnTheSource() {
+        createAccount("rolescopy");
+        String contributor = assign(account("rolescopy"), BLOB_CONTRIBUTOR);
+        bearer().put("/rolescopy/src?restype=container").then().statusCode(201);
+        bearer().put("/rolescopy/dst?restype=container").then().statusCode(201);
+        bearer().header("x-ms-blob-type", "BlockBlob").body("source").put("/rolescopy/src/b").then().statusCode(201);
+        unassign(contributor);
+        assign(account("rolescopy") + "/blobServices/default/containers/dst", BLOB_CONTRIBUTOR);
+        String source = "http://localhost/rolescopy/src/b";
+
+        bearer().header("x-ms-copy-source", source).put("/rolescopy/dst/async").then().statusCode(403)
+                .header("x-ms-error-code", "CannotVerifyCopySource")
+                .body(containsString("This request is not authorized to perform this operation using this permission."));
+        bearer().header("x-ms-copy-source", source).header("x-ms-requires-sync", "true")
+                .header("x-ms-copy-source-authorization", "Bearer " + token)
+                .put("/rolescopy/dst/sync").then().statusCode(403)
+                .header("x-ms-error-code", "CannotVerifyCopySource");
+        bearer().get("/rolescopy/dst?restype=container&comp=list").then().statusCode(200)
+                .body(not(containsString("<Name>async</Name>"))).body(not(containsString("<Name>sync</Name>")));
+
+        assign(account("rolescopy") + "/blobServices/default/containers/src", BLOB_READER);
+        bearer().header("x-ms-copy-source", source).put("/rolescopy/dst/async").then().statusCode(202);
+        bearer().get("/rolescopy/dst/async").then().statusCode(200).body(equalTo("source"));
+    }
+
+    @Test
+    void theCopySourceTokenNeedsReadOnTheSource() {
+        createAccount("rolesurl");
+        String contributor = assign(account("rolesurl"), BLOB_CONTRIBUTOR);
+        bearer().put("/rolesurl/src?restype=container").then().statusCode(201);
+        bearer().put("/rolesurl/dst?restype=container").then().statusCode(201);
+        bearer().header("x-ms-blob-type", "BlockBlob").body("source").put("/rolesurl/src/b").then().statusCode(201);
+        unassign(contributor);
+        assign(account("rolesurl") + "/blobServices/default/containers/dst", BLOB_CONTRIBUTOR);
+        String source = "http://localhost/rolesurl/src/b";
+
+        bearer().header("x-ms-blob-type", "BlockBlob").header("x-ms-copy-source", source)
+                .header("x-ms-copy-source-authorization", "Bearer " + token)
+                .put("/rolesurl/dst/from-url").then().statusCode(403)
+                .header("x-ms-error-code", "CannotVerifyCopySource");
+
+        assign(account("rolesurl") + "/blobServices/default/containers/src", BLOB_READER);
+        bearer().header("x-ms-blob-type", "BlockBlob").header("x-ms-copy-source", source)
+                .header("x-ms-copy-source-authorization", "Bearer " + token)
+                .put("/rolesurl/dst/from-url").then().statusCode(201);
+        bearer().get("/rolesurl/dst/from-url").then().statusCode(200).body(equalTo("source"));
+    }
+
+    @Test
     void queueRolesSplitSendingPeekingAndReceiving() {
         createAccount("rolesqueue");
         String contributor = assign(account("rolesqueue"), QUEUE_CONTRIBUTOR);

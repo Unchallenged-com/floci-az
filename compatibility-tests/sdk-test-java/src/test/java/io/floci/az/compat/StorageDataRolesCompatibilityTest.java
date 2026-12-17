@@ -141,6 +141,30 @@ class StorageDataRolesCompatibilityTest {
     }
 
     @Test
+    @DisplayName("Blob: a copy within the account needs read on its source")
+    void copySourceRoles() throws Exception {
+        String account = createAccount();
+        String contributor = assign(account, "", BLOB_CONTRIBUTOR);
+        BlobContainerClient source = container(account, "src");
+        source.create();
+        source.getBlobClient("report.csv").upload(BinaryData.fromString("a,b"));
+        container(account, "dst").create();
+        unassign(contributor);
+        assign(account, "/blobServices/default/containers/dst", BLOB_CONTRIBUTOR);
+
+        BlobContainerClient destination = container(account, "dst");
+        String sourceUrl = source.getBlobClient("report.csv").getBlobUrl();
+        BlobStorageException refused = assertThrows(BlobStorageException.class,
+                () -> destination.getBlobClient("copy.csv").beginCopy(sourceUrl, null));
+        assertEquals(403, refused.getStatusCode());
+        assertEquals("CannotVerifyCopySource", refused.getErrorCode().toString());
+
+        assign(account, "/blobServices/default/containers/src", BLOB_READER);
+        destination.getBlobClient("copy.csv").beginCopy(sourceUrl, null).waitForCompletion();
+        assertEquals("a,b", destination.getBlobClient("copy.csv").downloadContent().toString());
+    }
+
+    @Test
     @DisplayName("Blob: no role is AuthorizationPermissionMismatch; Contributor writes; Reader reads only")
     void blobRoles() throws Exception {
         String account = createAccount();

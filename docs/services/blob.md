@@ -556,19 +556,43 @@ recorded errors of 2026 show:
 XML for Blob and Queue, OData JSON for Table, inside the batch response for an operation of a Table `$batch`. Shared
 Key and SAS requests are not checked by role, as on Azure.
 
+The source of a copy read with a Bearer token is checked too: the request's own token for a Copy Blob source in the
+same account, or the token of `x-ms-copy-source-authorization` for the From URL operations (Copy Blob From URL, Put
+Blob From URL, Put Block From URL, Put Page From URL, Append Block From URL), needs `blobs/read` at the source's
+container or above, as each operation's REST reference asks ("Source blob within same storage account:
+Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read"). A refusal is `403 CannotVerifyCopySource`, the
+code recorded refusals of a copy source show, with `AuthorizationPermissionMismatch`'s message, and nothing is
+written. A public source and a source read with a SAS are not checked by role.
+
 Emulator choices and gaps, with no source to settle them:
 
-- **Data Lake**: Learn's table lists no Data Lake operation, so a request to the `dfs` endpoint is not checked by
-  role.
+- **Data Lake**: a request to the `dfs` endpoint is not checked by role. Learn's table lists no Data Lake operation;
+  only some actions are named elsewhere (a rename takes `blobs/move/action`, setting an ACL
+  `blobs/modifyPermissions/action`, changing an owner `blobs/manageOwnership/action`, in Learn's "Actions and
+  attributes for Azure role assignment conditions for Azure Storage"). On a hierarchical namespace account a request
+  the roles do not allow is then checked against the path's POSIX ACLs (Learn's "Access control model in Azure Data
+  Lake Storage"), on either endpoint, so a role check alone would refuse what an ACL grants. Doing it takes the
+  operations' data actions, the owner of each path as the principal that created it (floci-az records the same owner
+  for every path), and the ACL evaluation Learn's "Access control lists (ACLs) in Azure Data Lake Storage" describes.
+  Until then, a Blob request to a hierarchical namespace account is checked by role alone.
 - **Put Blob, Copy Blob, Put Blob from URL, Snapshot Blob, Append Block, Incremental Copy**: Learn asks
   `blobs/write` to replace a blob and allows `blobs/add/action` to create one; the check runs before the operation
   knows which, so either is accepted.
-- **The source of a copy** within the account (`blobs/read`) is not checked.
+- **A copy source refused by role**: recorded copy source refusals carry the source's own refusal message and the
+  `CopySourceStatusCode`, `CopySourceErrorCode` and `CopySourceErrorMessage` elements; none shows a role refusal, so
+  its message is taken from `AuthorizationPermissionMismatch`, and the `CopySource` elements are left out, as in
+  floci-az's other `CannotVerifyCopySource` answers.
 - **Set Queue Service Properties** takes `queueServices/read`, as Learn's table writes it.
 - **An account with no `Microsoft.Storage/storageAccounts` resource**, such as `devstoreaccount1`, has no scope a role
   could be assigned at: every Bearer request to it is refused.
 - Group membership is read from the directory at each request, where Azure reads it from the token; an assignment
-  applies at once, where Azure can take minutes. Conditions (ABAC) are not evaluated.
+  applies at once, where Azure can take minutes.
+- **Conditions (ABAC)**: a role assignment's `condition` is not evaluated, so an assignment with a condition grants its
+  role's actions everywhere. Learn's "Azure role assignment condition format and syntax" leaves the order of three or
+  more expressions without parentheses "ambiguous", and Learn's storage attributes page gives the suboperation of only
+  some operations (`Blob.List`, `Blob.Write.Tier`, `Blob.Write.WithTagHeaders`); the environment attributes (private
+  link, subnet) need a network floci-az does not model, and the principal attributes Entra custom security attributes
+  it does not serve.
 
 ## Intentional deviations
 
