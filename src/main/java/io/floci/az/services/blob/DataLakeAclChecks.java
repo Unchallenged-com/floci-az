@@ -29,7 +29,9 @@ import static io.floci.az.services.blob.DataLakeAcl.WRITE;
  * the path, reading properties read, reading status or access control nothing but execute above the path; the owner
  * changes its path's permissions, ACL and, as a member of the new group, owning group, and nothing else changes its
  * owner. A write on a parent whose sticky bit is set (Learn's "The sticky bit in Data Lake Storage") also needs the
- * caller to own the parent or the child, for a delete or a rename.
+ * caller to own the parent or the child, for a delete or a rename. Check Access ({@code action=checkAccess}) asks
+ * whether the ACL grants the permissions of its {@code fsAction} on the path, with execute above it, as Learn's Path
+ * Get Properties page describes the parameter.
  */
 final class DataLakeAclChecks {
 
@@ -47,14 +49,34 @@ final class DataLakeAclChecks {
 
     /**
      * Whether the ACLs grant {@code request} to {@code caller}; false for an operation no ACL grants (a filesystem
-     * operation, a tag, a lease, a copy source, a recursive ACL change).
+     * operation, a tag, a lease, a copy, a recursive ACL change).
      *
      * @param path the path in the filesystem, or {@code null} for the filesystem itself or its root
      */
     static boolean grants(DataLakeNamespace namespace, AzureRequest request, String filesystem, String path,
                           Caller caller) {
+        return verdict(namespace, request, filesystem, path, caller).orElse(false);
+    }
+
+    /**
+     * Whether the ACLs refuse {@code request} to {@code caller}: an operation they cover and do not grant. An
+     * operation they do not cover is not refused.
+     */
+    static boolean refuses(DataLakeNamespace namespace, AzureRequest request, String filesystem, String path,
+                           Caller caller) {
+        return verdict(namespace, request, filesystem, path, caller).map(granted -> !granted).orElse(false);
+    }
+
+    /** Whether the ACLs let {@code caller} read the file {@code path} of {@code filesystem}, a copy's source. */
+    static boolean readable(DataLakeNamespace namespace, String filesystem, String path, Caller caller) {
+        return new DataLakeAclChecks(namespace, filesystem, caller).read(normalize(path));
+    }
+
+    /** Whether the ACLs grant {@code request}, or empty for an operation they do not cover. */
+    private static Optional<Boolean> verdict(DataLakeNamespace namespace, AzureRequest request, String filesystem,
+                                             String path, Caller caller) {
         if (filesystem.isEmpty()) {
-            return false;
+            return Optional.empty();
         }
         DataLakeAclChecks checks = new DataLakeAclChecks(namespace, filesystem, caller);
         String normalized = normalize(path);
@@ -62,60 +84,74 @@ final class DataLakeAclChecks {
                 ? checks.dataLake(request, normalized) : checks.blob(request, normalized, path == null);
     }
 
-    private boolean dataLake(AzureRequest request, String path) {
+    private Optional<Boolean> dataLake(AzureRequest request, String path) {
         String method = request.method().toUpperCase(Locale.ROOT);
         Map<String, String> query = request.queryParams();
         String action = query.getOrDefault("action", "");
         if ("filesystem".equals(query.get("resource"))) {
-            return "GET".equals(method) && list(normalize(query.get("directory")));
+            return "GET".equals(method) ? Optional.of(list(normalize(query.get("directory")))) : Optional.empty();
         }
         String renameSource = request.headers().getHeaderString("x-ms-rename-source");
         if ("PUT".equals(method) && renameSource != null) {
             BlobServiceHandler.RenameSource source = BlobServiceHandler.parseDataLakeRenameSource(renameSource);
-            return source != null && source.filesystem().equals(filesystem) && rename(normalize(source.path()), path);
+            if (source == null || !source.filesystem().equals(filesystem)) {
+                return Optional.empty();
+            }
+            return Optional.of(rename(normalize(source.path()), path));
         }
         return switch (method) {
-            case "GET" -> read(path);
+            case "GET" -> Optional.of(read(path));
             case "HEAD" -> switch (action) {
-                case "" -> read(path);
-                case "getStatus", "getAccessControl" -> traverse(path);
-                default -> false;
+                case "" -> Optional.of(read(path));
+                case "getStatus", "getAccessControl" -> Optional.of(traverse(path));
+                case "checkAccess" -> Optional.of(traverse(path) && has(path, fsAction(query.get("fsAction"))));
+                default -> Optional.empty();
             };
-            case "DELETE" -> delete(path);
+            case "DELETE" -> Optional.of(delete(path));
             case "PUT", "PATCH" -> switch (action) {
-                case "" -> query.get("resource") != null && create(path);
-                case "append", "flush" -> append(path);
-                case "setProperties" -> write(path);
-                case "setAccessControl" -> owns(request, path);
-                default -> false;
+                case "" -> query.get("resource") != null ? Optional.of(create(path)) : Optional.empty();
+                case "append", "flush" -> Optional.of(append(path));
+                case "setProperties" -> Optional.of(write(path));
+                case "setAccessControl" -> Optional.of(owns(request, path));
+                default -> Optional.empty();
             };
-            default -> false;
+            default -> Optional.empty();
         };
     }
 
-    private boolean blob(AzureRequest request, String path, boolean container) {
+    private Optional<Boolean> blob(AzureRequest request, String path, boolean container) {
         String method = request.method().toUpperCase(Locale.ROOT);
         Map<String, String> query = request.queryParams();
         String comp = query.getOrDefault("comp", "");
         if (container) {
-            return "GET".equals(method) && "list".equals(comp) && list(prefixDirectory(query.get("prefix")));
+            return "GET".equals(method) && "list".equals(comp)
+                    ? Optional.of(list(prefixDirectory(query.get("prefix")))) : Optional.empty();
         }
         boolean read = "GET".equals(method) || "HEAD".equals(method);
         if (read) {
-            return ("".equals(comp) || "metadata".equals(comp)) && read(path);
+            return "".equals(comp) || "metadata".equals(comp) ? Optional.of(read(path)) : Optional.empty();
         }
         if ("DELETE".equals(method)) {
-            return comp.isEmpty() && delete(path);
+            return comp.isEmpty() ? Optional.of(delete(path)) : Optional.empty();
         }
         if (!"PUT".equals(method) || request.headers().getHeaderString("x-ms-copy-source") != null) {
-            return false;
+            return Optional.empty();
         }
         return switch (comp) {
-            case "", "block", "blocklist" -> create(path);
-            case "appendblock" -> append(path);
-            case "metadata", "properties" -> write(path);
-            default -> false;
+            case "", "block", "blocklist" -> Optional.of(create(path));
+            case "appendblock" -> Optional.of(append(path));
+            case "metadata", "properties" -> Optional.of(write(path));
+            default -> Optional.empty();
         };
+    }
+
+    /** The permissions of Check Access's {@code fsAction} ({@code r-x}); none for a value the handler refuses. */
+    private static int fsAction(String value) {
+        if (value == null || !value.matches("[rwx-]{1,3}")) {
+            return 0;
+        }
+        return (value.indexOf('r') >= 0 ? READ : 0) | (value.indexOf('w') >= 0 ? WRITE : 0)
+                | (value.indexOf('x') >= 0 ? EXECUTE : 0);
     }
 
     /** A listing's directory: the prefix up to its last {@code /}, the root without one. */

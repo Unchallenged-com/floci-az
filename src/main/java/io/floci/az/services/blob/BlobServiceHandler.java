@@ -1632,13 +1632,13 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
     /**
      * Under {@code strict-data-roles}, the source read by a Bearer token whose principal holds no role allowing
-     * {@code blobs/read} on it. Recorded refusals of a copy source (2025, 2026) are {@code 403 CannotVerifyCopySource}
+     * {@code blobs/read} on it, nor, on a hierarchical namespace account, an ACL letting it read the file. Recorded refusals of a copy source (2025, 2026) are {@code 403 CannotVerifyCopySource}
      * carrying the message of the source's own refusal; the role refusal's message is
      * {@code AuthorizationPermissionMismatch}'s.
      */
     private Response copySourceRoleRefusal(AzureRequest request, String authorization, CopySource source) {
         if (accessGate.copySourceReadable(request, authorization, source.account(), source.container(),
-                isHierarchicalNamespaceEnabled(source.account()))) {
+                source.blob(), namespace(source.account()))) {
             return null;
         }
         return cannotVerifyCopySource(Response.Status.FORBIDDEN.getStatusCode(),
@@ -2101,9 +2101,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             return new AzureErrorResponse("PathNotFound", "The specified path does not exist.")
                     .toDataLakeJsonResponse(Response.Status.NOT_FOUND.getStatusCode());
         }
-        // Authentication/authorization is already handled by the emulator. Hadoop only needs
-        // the HNS access-check wire contract here; a full POSIX authorization engine is outside
-        // the storage emulator scope.
+        // The answer to fsAction is the gate's: under strict-data-roles, a caller its roles do not allow is
+        // refused there unless the path's ACL grants fsAction (DataLakeAclChecks); a role, a key or a SAS that
+        // reaches this point is answered as allowed.
         return Response.ok().build();
     }
 

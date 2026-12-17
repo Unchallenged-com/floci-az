@@ -140,8 +140,12 @@ public class StorageDataRoles {
         return refusal(request, authorization, accountName, operation, caller -> false);
     }
 
-    private Optional<StorageAccessRefusal> refusal(AzureRequest request, String authorization, String accountName,
-                                                   Optional<Operation> operation, Predicate<Caller> grants) {
+    /**
+     * As {@link #refusal(AzureRequest, String, String, Optional)}, but a request the roles refuse is served when
+     * {@code grants} accepts its caller.
+     */
+    public Optional<StorageAccessRefusal> refusal(AzureRequest request, String authorization, String accountName,
+                                                  Optional<Operation> operation, Predicate<Caller> grants) {
         if (!config.strictDataRoles() || operation.isEmpty()) {
             return Optional.empty();
         }
@@ -176,5 +180,24 @@ public class StorageDataRoles {
                 token.oid(), operation.get().anyOf(),
                 account.map(id -> id + operation.get().scope()).orElse("an account with no ARM resource"));
         return Optional.of(StorageAccessRefusal.permissionMismatch());
+    }
+
+    /**
+     * Under {@code strict-data-roles}, the principal a user delegation SAS names in {@code suoid}, as the ACL check
+     * Learn's "Create a user delegation SAS" runs "against the object ID" sees it: its groups in the tenant of the
+     * account, and no role standing for an ACL permission. Empty when the switch is off or the account has no ARM
+     * resource.
+     */
+    public Optional<Caller> agent(AzureRequest request, String objectId) {
+        if (!config.strictDataRoles()) {
+            return Optional.empty();
+        }
+        CloudProfile cloud = request.scope() == null
+                ? CloudCatalog.forNameOrPublic(config.cloud().defaultCloud()) : request.scope().cloud();
+        return names.owner(cloud, CloudSuffix.BLOB, request.accountName()).map(resource -> {
+            String tenant = directory.tenantOfSubscription(resource.subscriptionId());
+            return new Caller(objectId, roles.principalAndGroups(tenant, objectId.toLowerCase(Locale.ROOT)),
+                    action -> false);
+        });
     }
 }

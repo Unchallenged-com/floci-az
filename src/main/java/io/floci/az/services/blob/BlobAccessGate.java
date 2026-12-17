@@ -90,7 +90,7 @@ public class BlobAccessGate {
                     Optional.of("The MAC signature found in the HTTP request is not the same as any computed signature.")));
         }
         if (auth.type() == AuthType.SAS) {
-            return sasRefusal(request, auth, container, blob);
+            return sasRefusal(request, auth, container, blob, namespace);
         }
         if (auth.type() == AuthType.BEARER) {
             return bearerRefusal(request, container, blob, namespace);
@@ -100,7 +100,8 @@ public class BlobAccessGate {
         return anonymousRefusal(request, container, blob, publicLevel, refused);
     }
 
-    private Optional<Response> sasRefusal(AzureRequest request, AuthContext auth, String container, String blob) {
+    private Optional<Response> sasRefusal(AzureRequest request, AuthContext auth, String container, String blob,
+                                          DataLakeNamespace namespace) {
         Optional<StorageSasToken> token = auth.storageSas();
         if (token.isEmpty()) {
             return Optional.of(AuthenticationFailed.xml(Optional.empty()));
@@ -119,6 +120,9 @@ public class BlobAccessGate {
         if (unauthenticated.isPresent()) {
             return unauthenticated;
         }
+        if (agentRefused(request, token.get(), container, blob, namespace)) {
+            return Optional.of(StorageAccessRefusal.permissionMismatch().toXml());
+        }
         if (isBatch(request, blob)) {
             return batchRefusal(request, container, token.get());
         }
@@ -135,6 +139,21 @@ public class BlobAccessGate {
             return refused;
         }
         return renameSourceRefusal(request, token.get(), request.headers().getHeaderString("x-ms-rename-source"));
+    }
+
+    /**
+     * Under {@code strict-data-roles}, whether the ACLs refuse what a user delegation SAS with {@code suoid} asks on a
+     * hierarchical namespace account: "Azure Storage performs a POSIX ACL check against the object ID before it
+     * authorizes the operation. If this ACL check doesn't succeed, the operation fails" (Learn's "Create a user
+     * delegation SAS"). Operations the ACLs do not cover are left to the SAS's permissions.
+     */
+    private boolean agentRefused(AzureRequest request, StorageSasToken token, String container, String blob,
+                                 DataLakeNamespace namespace) {
+        if (!token.isUserDelegation() || token.agentObjectId() == null || !namespace.hierarchical()) {
+            return false;
+        }
+        Optional<StorageDataRoles.Caller> agent = dataRoles.agent(request, token.agentObjectId());
+        return agent.isPresent() && DataLakeAclChecks.refuses(namespace, request, container, blob, agent.get());
     }
 
     /**
@@ -396,16 +415,20 @@ public class BlobAccessGate {
 
     /**
      * Under {@code strict-data-roles}, whether the principal of {@code authorization}, a Bearer token already
-     * accepted, may read a copy's source blob ({@link BlobRoleActions#copySource}).
+     * accepted, may read a copy's source blob ({@link BlobRoleActions#copySource}): by its roles, or on a hierarchical
+     * namespace account by the ACLs, as reading a file ({@link DataLakeAclChecks#readable}).
      *
-     * @param hierarchical whether the source account has a hierarchical namespace
+     * @param namespace the source account's paths
      */
     public boolean copySourceReadable(AzureRequest request, String authorization, String account, String container,
-                                      boolean hierarchical) {
+                                      String blob, DataLakeNamespace namespace) {
         Optional<StorageDataRoles.Operation> operation = BlobRoleActions.copySource(container);
+        boolean hierarchical = namespace.hierarchical();
         Optional<StorageDataRoles.Operation> checked =
                 hierarchical ? operation.map(DataLakeRoleActions::onHierarchicalNamespace) : operation;
-        return dataRoles.refusal(request, authorization, account, checked).isEmpty();
+        Predicate<StorageDataRoles.Caller> acls = hierarchical
+                ? caller -> DataLakeAclChecks.readable(namespace, container, blob, caller) : caller -> false;
+        return dataRoles.refusal(request, authorization, account, checked, acls).isEmpty();
     }
 
     /**

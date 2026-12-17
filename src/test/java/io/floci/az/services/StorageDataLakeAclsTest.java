@@ -7,10 +7,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.az.testing.StorageSigning.accountSas;
+import static io.floci.az.testing.StorageSigning.hmac;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.containsString;
@@ -332,5 +336,109 @@ class StorageDataLakeAclsTest {
                 .when().post("/" + OTHER_TENANT + "/oauth2/v2.0/token")
                 .then().statusCode(200).extract().path("access_token");
         dfs(foreign, "acltenant").get("/fs/dir/file.txt").then().statusCode(403).header("x-ms-error-code", MISMATCH);
+    }
+
+    @Test
+    void checkAccessAnswersWhetherTheAclGrantsTheAskedPermissions() {
+        seed("aclcheck");
+        acl("aclcheck", "", String.format(TRAVERSE, caller));
+        acl("aclcheck", "dir", named("--x"));
+        acl("aclcheck", "dir/file.txt", named("r-x"));
+        caller("aclcheck").head("/fs/dir/file.txt?action=checkAccess&fsAction=r--").then().statusCode(200);
+        caller("aclcheck").head("/fs/dir/file.txt?action=checkAccess&fsAction=r-x").then().statusCode(200);
+        caller("aclcheck").head("/fs/dir/file.txt?action=checkAccess&fsAction=rw-").then().statusCode(403)
+                .header("x-ms-error-code", MISMATCH);
+        caller("aclcheck").head("/fs/dir?action=checkAccess&fsAction=--x").then().statusCode(200);
+        caller("aclcheck").head("/fs/dir?action=checkAccess&fsAction=r--").then().statusCode(403);
+        caller("aclcheck").head("/fs/dir/missing.txt?action=checkAccess&fsAction=r--").then().statusCode(404);
+
+        acl("aclcheck", "dir", named("r--"));
+        caller("aclcheck").head("/fs/dir/file.txt?action=checkAccess&fsAction=r--").then().statusCode(403);
+    }
+
+    @Test
+    void aCopySourceIsReadThroughItsAcl() {
+        seed("aclcopy");
+        admin("aclcopy").put("/out?resource=filesystem").then().statusCode(201);
+        assign(container("aclcopy", "out"), BLOB_CONTRIBUTOR, caller);
+        String source = "http://localhost/aclcopy/fs/dir/file.txt";
+
+        given().auth().oauth2(callerToken).header("x-ms-version", VERSION).header("x-ms-copy-source", source)
+                .put("/aclcopy/out/copy.txt").then().statusCode(403)
+                .header("x-ms-error-code", "CannotVerifyCopySource");
+        acl("aclcopy", "", String.format(TRAVERSE, caller));
+        acl("aclcopy", "dir", named("--x"));
+        acl("aclcopy", "dir/file.txt", named("r--"));
+        given().auth().oauth2(callerToken).header("x-ms-version", VERSION).header("x-ms-copy-source", source)
+                .put("/aclcopy/out/copy.txt").then().statusCode(202);
+        given().auth().oauth2(callerToken).header("x-ms-version", VERSION).get("/aclcopy/out/copy.txt")
+                .then().statusCode(200).body(equalTo("hello"));
+
+        acl("aclcopy", "dir", named("r--"));
+        given().auth().oauth2(callerToken).header("x-ms-version", VERSION).header("x-ms-copy-source", source)
+                .put("/aclcopy/out/again.txt").then().statusCode(403)
+                .header("x-ms-error-code", "CannotVerifyCopySource");
+    }
+
+    @Test
+    void aUserDelegationSasWithAnUnauthorizedObjectIdIsCheckedAgainstItsAcls() {
+        seed("aclsuoid");
+        String agent = UUID.randomUUID().toString();
+        String key = delegationKey("aclsuoid");
+        Map<String, String> agentSas = delegationSas("aclsuoid", "racwdl", agent, key);
+        sas("aclsuoid", agentSas).get("/fs/dir/file.txt").then().statusCode(403)
+                .header("x-ms-error-code", MISMATCH);
+        sas("aclsuoid", delegationSas("aclsuoid", "racwdl", null, key)).get("/fs/dir/file.txt")
+                .then().statusCode(200).body(equalTo("hello"));
+
+        String entry = "user::rwx,group::r-x,other::---,mask::rwx,user:" + agent + ":";
+        acl("aclsuoid", "", entry + "--x");
+        acl("aclsuoid", "dir", entry + "-wx");
+        acl("aclsuoid", "dir/file.txt", entry + "r--");
+        sas("aclsuoid", agentSas).get("/fs/dir/file.txt").then().statusCode(200).body(equalTo("hello"));
+        sas("aclsuoid", agentSas).body("!").patch("/fs/dir/file.txt?action=append&position=5")
+                .then().statusCode(403).header("x-ms-error-code", MISMATCH);
+        sas("aclsuoid", agentSas).put("/fs/dir/new.txt?resource=file").then().statusCode(201);
+        admin("aclsuoid").head("/fs/dir/new.txt?action=getAccessControl").then().statusCode(200)
+                .header("x-ms-owner", agent);
+        sas("aclsuoid", agentSas).get("/fs?resource=filesystem&directory=dir").then().statusCode(403);
+    }
+
+    /** The value of a user delegation key the admin gets for {@code account}. */
+    private String delegationKey(String account) {
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC).withNano(0);
+        return given().auth().oauth2(adminToken).header("x-ms-version", VERSION)
+                .body("<KeyInfo><Start>" + now.minusMinutes(5) + "</Start><Expiry>" + now.plusHours(1)
+                        + "</Expiry></KeyInfo>")
+                .post("/" + account + "?restype=service&comp=userdelegationkey")
+                .then().statusCode(200).extract().xmlPath().getString("UserDelegationKey.Value");
+    }
+
+    /**
+     * A user delegation SAS (2020-12-06 layout) on filesystem {@code fs} of {@code account}, with {@code agent} as
+     * its {@code suoid} when not null, signed with {@code key}.
+     */
+    private static Map<String, String> delegationSas(String account, String permissions, String agent, String key) {
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC).withNano(0);
+        String st = now.minusMinutes(5).toString();
+        String se = now.plusHours(1).toString();
+        String version = "2020-12-06";
+        String skoid = "00000000-0000-0000-0000-000000000000";
+        String suoid = agent == null ? "" : agent;
+        String stringToSign = String.join("\n", permissions, st, se, "/blob/" + account + "/fs", skoid, skoid, st,
+                se, "b", version, "", suoid, "", "", "", version, "c", "", "", "", "", "", "", "");
+        Map<String, String> query = new HashMap<>(Map.ofEntries(Map.entry("sv", version),
+                Map.entry("st", st), Map.entry("se", se), Map.entry("skoid", skoid), Map.entry("sktid", skoid),
+                Map.entry("skt", st), Map.entry("ske", se), Map.entry("sks", "b"), Map.entry("skv", version),
+                Map.entry("sr", "c"), Map.entry("sp", permissions), Map.entry("sig", hmac(key, stringToSign))));
+        if (agent != null) {
+            query.put("suoid", agent);
+        }
+        return query;
+    }
+
+    private static RequestSpecification sas(String account, Map<String, String> sas) {
+        return given().header("x-ms-version", VERSION).header("Host", account + ".dfs.core.windows.net")
+                .queryParams(sas);
     }
 }
