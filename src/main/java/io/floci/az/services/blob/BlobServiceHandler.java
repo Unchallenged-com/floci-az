@@ -16,6 +16,7 @@ import io.floci.az.core.XmlBuilder;
 import io.floci.az.core.XmlUtils;
 import io.floci.az.core.auth.AuthPipeline;
 import io.floci.az.core.auth.AuthenticationFailed;
+import io.floci.az.core.auth.StorageAccessRefusal;
 import io.floci.az.core.auth.StorageSasAuthorization;
 import io.floci.az.core.auth.StorageSasToken;
 import io.floci.core.storage.StorageBackend;
@@ -1607,7 +1608,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             return null;
         }
         if (fromUrl && accessGate.acceptsCopySourceBearer(request, source.account())) {
-            return null;
+            return copySourceRoleRefusal(request,
+                    request.headers().getHeaderString("x-ms-copy-source-authorization"), source);
         }
         AuthContext auth = request.authContext();
         boolean sameAccount = source.account().equals(request.accountName());
@@ -1615,9 +1617,23 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             return null;
         }
         if (sameAccount && auth != null && auth.type() == AuthType.BEARER) {
-            return null;
+            return copySourceRoleRefusal(request, request.headers().getHeaderString("Authorization"), source);
         }
         return cannotVerifyCopySourceSas(Response.Status.FORBIDDEN.getStatusCode());
+    }
+
+    /**
+     * Under {@code strict-data-roles}, the source read by a Bearer token whose principal holds no role allowing
+     * {@code blobs/read} on it. Recorded refusals of a copy source (2025, 2026) are {@code 403 CannotVerifyCopySource}
+     * carrying the message of the source's own refusal; the role refusal's message is
+     * {@code AuthorizationPermissionMismatch}'s.
+     */
+    private Response copySourceRoleRefusal(AzureRequest request, String authorization, CopySource source) {
+        if (accessGate.copySourceReadable(request, authorization, source.account(), source.container())) {
+            return null;
+        }
+        return cannotVerifyCopySource(Response.Status.FORBIDDEN.getStatusCode(),
+                StorageAccessRefusal.permissionMismatch().message());
     }
 
     private static Response cannotVerifyCopySourceSas(int status) {

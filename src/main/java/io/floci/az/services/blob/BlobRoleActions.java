@@ -17,7 +17,7 @@ import java.util.Optional;
  * <p>Not covered, and so not checked by role: the Data Lake endpoint, whose operations that table does not list;
  * and the preflight {@code OPTIONS}, which is anonymous. A Put Blob, a Copy Blob or a Put Blob from URL takes
  * {@code blobs/write} or {@code blobs/add/action}: Learn's "add" for a new blob and "write" to replace one cannot be
- * told apart before the operation runs. The source of a copy within the account is not checked.
+ * told apart before the operation runs. The source of a copy is checked apart ({@link #copySource}).
  */
 final class BlobRoleActions {
 
@@ -54,6 +54,15 @@ final class BlobRoleActions {
             return Optional.of(container(method, comp, scope, read));
         }
         return Optional.of(blob(request, method, comp, scope, read));
+    }
+
+    /**
+     * What reading a copy's source needs: "For source blob in the same storage account:
+     * Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read" (Copy Blob, Copy Blob From URL; Put Blob
+     * From URL and the other From URL operations read their source the same way), at the source's container.
+     */
+    static Optional<Operation> copySource(String container) {
+        return Optional.of(Operation.of(scope(container), READ));
     }
 
     private static String scope(String container) {
