@@ -29,10 +29,10 @@ public class ClientCredentialsGrant implements GrantHandler {
 
     @Override
     public Response handle(TokenRequest request) {
-        String audience = Scopes.clientCredentialsAudience(request.scope(), request.baseUrl());
+        TokenRequest.AccessToken access = request.appAccessToken();
         String token = tokenIssuer.issue(new TokenIssuer.TokenSpec(
-                request.tenantId(), request.issuer(), audience, request.clientObjectId(),
-                request.clientObjectId(), request.appId(), null, request.tokenVersion(), "app",
+                request.tenantId(), access.issuer(), access.audience(), request.clientObjectId(),
+                request.clientObjectId(), request.appId(), null, access.version(), "app",
                 request.lifetimeSeconds()));
         return responses.token(token, null, request.lifetimeSeconds(), null);
     }

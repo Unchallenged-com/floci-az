@@ -188,7 +188,7 @@ class PasswordGrantIntegrationTest {
                 assertEquals(user.id(), access.path("oid").asString());
                 assertEquals(user.id(), access.path("sub").asString());
                 assertEquals(TENANT, access.path("tid").asString());
-                assertEquals(user.text("userPrincipalName"), access.path("preferred_username").asString());
+                assertEquals(user.text("userPrincipalName"), access.path("upn").asString());
                 assertEquals(user.id(), id.path("oid").asString());
                 assertEquals(user.id(), id.path("sub").asString());
                 given().auth().oauth2(response.path("access_token")).get("/oidc/userinfo").then().statusCode(200)

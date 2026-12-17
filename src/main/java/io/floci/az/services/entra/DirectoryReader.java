@@ -48,6 +48,13 @@ public class DirectoryReader {
     }
 
     /**
+     * An application registered as an API: its client id, and whether its {@code api.requestedAccessTokenVersion}
+     * is {@code 2}. Learn's app manifest reference: "If the value is null, this defaults to 1".
+     */
+    public record ResourceApi(String appId, boolean version2Tokens) {
+    }
+
+    /**
      * One client secret of an application: a PBKDF2 hash, or the plaintext a legacy flat entry
      * still holds until the application is next written.
      */
@@ -103,6 +110,24 @@ public class DirectoryReader {
     public Optional<DirectoryApplication> applicationByAppId(String tenantId, String appId) {
         return store.findByAlternateKey(tenantId, DirectoryEntitySet.APPLICATIONS, "appId", appId)
                 .map(this::toApplication);
+    }
+
+    /** The application a token request's resource names, by one of its {@code identifierUris} or its client id. */
+    Optional<ResourceApi> resourceApi(String tenantId, String resource) {
+        if (resource == null || resource.isBlank()) {
+            return Optional.empty();
+        }
+        for (DirectoryObject app : store.list(tenantId, DirectoryEntitySet.APPLICATIONS)) {
+            boolean named = resource.equalsIgnoreCase(app.text("appId"));
+            for (JsonNode uri : app.props().path("identifierUris")) {
+                named |= uri.isString() && uri.asString().equals(resource);
+            }
+            if (named) {
+                return Optional.of(new ResourceApi(app.text("appId"),
+                        app.props().path("api").path("requestedAccessTokenVersion").asInt(1) == 2));
+            }
+        }
+        return Optional.empty();
     }
 
     boolean hasRedirectUri(String tenantId, String appId, String platform, String redirectUri) {

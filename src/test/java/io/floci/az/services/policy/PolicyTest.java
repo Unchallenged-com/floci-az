@@ -592,7 +592,7 @@ class PolicyTest {
 
         // An application token: createdBy is the application's client id, the type is Application.
         String appToken = token("client_credentials", "eval-app");
-        String appId = claim(appToken, "azp");
+        String appId = claim(appToken, "appid");
         String appOid = claim(appToken, "oid");
         given().header("Authorization", "Bearer " + appToken).contentType("application/json").body(DEFINITION_BODY)
                 .when().put(DEFINITIONS + "/by-app" + API)
@@ -605,7 +605,7 @@ class PolicyTest {
         // A user token updating it: createdBy stays, lastModifiedBy moves to the user's principal name and
         // metadata.updatedBy to the user's object id, as Azure writes them.
         String userToken = token("password", "eval-app");
-        String userName = claim(userToken, "preferred_username");
+        String userName = claim(userToken, "upn");
         String userOid = claim(userToken, "oid");
         Assertions.assertEquals("user@floci.local", userName);
         given().header("Authorization", "Bearer " + userToken).contentType("application/json").body(DEFINITION_BODY)

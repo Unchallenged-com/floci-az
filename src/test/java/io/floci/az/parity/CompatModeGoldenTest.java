@@ -154,6 +154,8 @@ class CompatModeGoldenTest {
         script.step("discovery, tenant v2.0", given(), "GET",
             "/" + DEFAULT_TENANT + "/v2.0/.well-known/openid-configuration");
         script.step("discovery, common v2.0", given(), "GET", "/common/v2.0/.well-known/openid-configuration");
+        // Fix (access token version): main gave every v2.0-endpoint token ver 2.0; ARM asks for none, so its token
+        // is 1.0 (appid, the v1 issuer) from either endpoint, as Azure issues it.
         script.step("token, client credentials", given().contentType("application/x-www-form-urlencoded")
                 .formParam("grant_type", "client_credentials")
                 .formParam("client_id", EntraStore.DEV_CLIENT_ID)

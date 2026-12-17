@@ -87,11 +87,11 @@ public class AuthorizationCodeGrant implements GrantHandler {
             return responses.error(AadstsError.MISSING_CLIENT_CREDENTIAL);
         }
         String scp = Scopes.normalize(authCode.scope());
-        String accessAudience = request.delegatedAudience(authCode.scope());
+        TokenRequest.AccessToken access = request.delegatedAccessToken(authCode.scope());
         String accessToken = tokenIssuer.issue(new TokenIssuer.TokenSpec(
-                request.tenantId(), request.issuer(), accessAudience, user.id(), user.id(), appId,
-                Scopes.delegatedScopes(authCode.scope()), request.tokenVersion(), null, request.lifetimeSeconds()),
-                TokenIssuer.userClaims(request.tokenVersion(), user.userPrincipalName()));
+                request.tenantId(), access.issuer(), access.audience(), user.id(), user.id(), appId,
+                Scopes.delegatedScopes(authCode.scope()), access.version(), null, request.lifetimeSeconds()),
+                TokenIssuer.userClaims(access.version(), user.userPrincipalName()));
         // The ID token audience is always the client id, whatever the API version: that is OIDC, not Azure.
         String idToken = Scopes.values(authCode.scope()).contains("openid") ? tokenIssuer.issueIdToken(new TokenIssuer.TokenSpec(
                 request.tenantId(), request.issuer(), appId, user.id(), user.id(), appId, scp,

@@ -15,7 +15,9 @@ discovery document and JWKS. This replaces the previous static, unsigned-token s
 
 - **Signed tokens**: RS256 JWTs with a stable signing key persisted across restarts; app-only
   tokens carry `idtyp=app`, user access tokens name the user (`upn` and `unique_name` in v1.0,
-  `preferred_username` in v2.0), and every token carries a unique `uti`, matching real Entra
+  `preferred_username` in v2.0), and every token carries a unique `uti`, matching real Entra. The
+  target API's `requestedAccessTokenVersion` sets an access token's version, whatever the endpoint
+  (see [Access token version](#access-token-version))
 - **Discovery**: `/.well-known/openid-configuration` derived from the request base URL. It
   advertises only what the emulator serves, see [Discovery document](#discovery-document)
 - **JWKS**: `/discovery/v2.0/keys` exposing the public signing key (`kty`, `use`, `alg`, `kid`,
@@ -208,6 +210,22 @@ real Entra's default behavior): call the Graph `getMemberGroups` endpoint instea
       -d client_secret=floci-az-dev-secret \
       -d scope=api://resource/.default
     ```
+
+## Access token version
+
+The API a token is for chooses its version, not the endpoint that issues it, as Entra does: the
+`api.requestedAccessTokenVersion` of the application whose `identifierUris` or `appId` names the
+requested resource in the directory. `2` gives a 2.0 token whose `aud` is the API's client id, and
+whose `iss` ends in `/v2.0`; `1`, unset, or no such application (ARM, Key Vault, Graph and the
+other Azure APIs) give a 1.0 token whose `aud` is the resource as requested, `{base}/{tenant}/` as
+`iss`, `appid` in place of `azp`, and `upn` and `unique_name` in place of `preferred_username`.
+The endpoint still sets the ID token's version.
+
+Not covered:
+
+- An API registered in another tenant (a multitenant API's service principal) is not looked up:
+  its tokens are 1.0.
+- Managed identity tokens are always 1.0.
 
 ## Validating a token
 

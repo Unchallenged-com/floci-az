@@ -54,7 +54,7 @@ class UserInfoEndpointTest {
         JsonNode idClaims = mapper.readTree(Base64.getUrlDecoder().decode(pair.get("id_token").split("\\.")[1]));
         JsonNode accessClaims = mapper.readTree(Base64.getUrlDecoder().decode(pair.get("access_token").split("\\.")[1]));
         assertEquals(EntraStore.DEV_USER_UPN, idClaims.path("preferred_username").asString());
-        assertEquals(EntraStore.DEV_USER_UPN, accessClaims.path("preferred_username").asString());
+        assertEquals(EntraStore.DEV_USER_UPN, accessClaims.path("upn").asString());
         given().auth().oauth2(pair.get("access_token")).request(method, endpoint).then().statusCode(200)
                 .body("sub", is(idClaims.path("sub").asString()))
                 .body("name", is("floci-az dev user"))

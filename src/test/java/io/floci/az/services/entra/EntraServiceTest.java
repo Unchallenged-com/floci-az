@@ -241,7 +241,7 @@ class EntraServiceTest {
           .when().post("/{tenant}/oauth2/v2.0/token", TENANT);
 
         token.then().statusCode(200);
-        assertEquals(clientId, decodeJwtClaims(token.jsonPath().getString("access_token")).get("azp"),
+        assertEquals(clientId, decodeJwtClaims(token.jsonPath().getString("access_token")).get("appid"),
                 "the token must be issued to the client named in the Basic header, not the dev client");
     }
 

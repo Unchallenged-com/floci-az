@@ -104,11 +104,12 @@ class EntraCompatibilityTest {
         AccessToken token = acquire(credential, API_SCOPE);
         JsonNode claims = verifiedClaims(token.getToken());
 
-        assertEquals(discovery.get("issuer").asText(), claims.get("iss").asText());
+        // An API not registered in the directory leaves requestedAccessTokenVersion unset: 1.0 tokens.
+        assertEquals(v1Issuer(), claims.get("iss").asText());
         assertEquals("api://floci-compat", claims.get("aud").asText());
         assertEquals(TENANT, claims.get("tid").asText());
-        assertEquals(CLIENT_ID, claims.get("azp").asText());
-        assertEquals("2.0", claims.get("ver").asText());
+        assertEquals(CLIENT_ID, claims.get("appid").asText());
+        assertEquals("1.0", claims.get("ver").asText());
         assertEquals("app", claims.get("idtyp").asText());
         assertEquals(claims.get("oid").asText(), claims.get("sub").asText());
         assertFalse(claims.get("uti").asText().isBlank());
@@ -151,12 +152,14 @@ class EntraCompatibilityTest {
         AccessToken token = acquire(credential, "https://management.azure.com/.default");
         JsonNode claims = verifiedClaims(token.getToken());
 
-        assertEquals(discovery.get("issuer").asText(), claims.get("iss").asText());
+        // ARM takes 1.0 tokens, from the v2.0 endpoint MSAL calls too.
+        assertEquals(v1Issuer(), claims.get("iss").asText());
+        assertEquals("1.0", claims.get("ver").asText());
         assertEquals(TENANT, claims.get("tid").asText());
-        assertEquals(CLIENT_ID, claims.get("azp").asText());
+        assertEquals(CLIENT_ID, claims.get("appid").asText());
         assertFalse(claims.has("idtyp"), "a delegated token carries no idtyp=app");
         assertFalse(claims.get("oid").asText().isBlank());
-        assertEquals(USERNAME, claims.get("preferred_username").asText());
+        assertEquals(USERNAME, claims.get("upn").asText());
         assertEquals(claims.get("oid").asText(), claims.get("sub").asText());
     }
 
@@ -201,9 +204,37 @@ class EntraCompatibilityTest {
         assertEquals("Bearer", body.get("token_type").asText());
 
         JsonNode claims = verifiedClaims(body.get("access_token").asText());
-        assertEquals(discovery.get("issuer").asText(), claims.get("iss").asText());
-        assertEquals(CLIENT_ID, claims.get("azp").asText());
+        assertEquals(v1Issuer(), claims.get("iss").asText());
+        assertEquals(CLIENT_ID, claims.get("appid").asText());
         assertFalse(claims.has("idtyp"), "a delegated token carries no idtyp=app");
+    }
+
+    @Test
+    @DisplayName("ClientSecretCredential: an API asking for 2.0 tokens gets them, for its client id")
+    void anApiAskingForVersion2TokensGetsThemForItsClientId() throws Exception {
+        String identifierUri = "api://floci-compat-v2-" + System.nanoTime();
+        HttpResponse<String> created = HTTP.send(HttpRequest.newBuilder(URI.create(BASE + "/v1.0/applications"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"displayName\": \"compat v2 api\", \"identifierUris\": [\""
+                        + identifierUri + "\"], \"api\": {\"requestedAccessTokenVersion\": 2}}"))
+                .build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(201, created.statusCode(), created.body());
+        String apiId = MAPPER.readTree(created.body()).get("appId").asText();
+        TokenCredential credential = new ClientSecretCredentialBuilder()
+                .tenantId(TENANT)
+                .clientId(CLIENT_ID)
+                .clientSecret(CLIENT_SECRET)
+                .authorityHost(httpsBase())
+                .disableInstanceDiscovery()
+                .addPolicy(new EmulatorConfig.ForceHttpPolicy())
+                .build();
+
+        JsonNode claims = verifiedClaims(acquire(credential, identifierUri + "/.default").getToken());
+
+        assertEquals(discovery.get("issuer").asText(), claims.get("iss").asText());
+        assertEquals(apiId, claims.get("aud").asText());
+        assertEquals("2.0", claims.get("ver").asText());
+        assertEquals(CLIENT_ID, claims.get("azp").asText());
     }
 
     // ── helpers ─────────────────────────────────────────────────────────────────
@@ -255,6 +286,12 @@ class EntraCompatibilityTest {
         List<String> values = new ArrayList<>();
         array.forEach(node -> values.add(node.asText()));
         return values;
+    }
+
+    /** The {@code iss} of a 1.0 token: the v2.0 issuer without its {@code v2.0} segment. */
+    private static String v1Issuer() {
+        String issuer = discovery.get("issuer").asText();
+        return issuer.substring(0, issuer.length() - "v2.0".length());
     }
 
     private static String httpsBase() {

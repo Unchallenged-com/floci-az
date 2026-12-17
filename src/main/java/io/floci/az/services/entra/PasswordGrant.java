@@ -61,13 +61,13 @@ public class PasswordGrant implements GrantHandler {
         }
         String userOid = user == null ? TokenIssuer.deterministicGuid(username) : user.id();
         String principalName = user == null ? username : user.userPrincipalName();
-        String audience = request.delegatedAudience(request.scope());
+        TokenRequest.AccessToken access = request.delegatedAccessToken(request.scope());
         String scp = Scopes.normalize(request.scope());
         String token = tokenIssuer.issue(new TokenIssuer.TokenSpec(
-                request.tenantId(), request.issuer(), audience, userOid, userOid, request.appId(),
+                request.tenantId(), access.issuer(), access.audience(), userOid, userOid, request.appId(),
                 Scopes.delegatedScopes(request.scope()),
-                request.tokenVersion(), null, request.lifetimeSeconds()),
-                TokenIssuer.userClaims(request.tokenVersion(), principalName));
+                access.version(), null, request.lifetimeSeconds()),
+                TokenIssuer.userClaims(access.version(), principalName));
         // MSAL asks for openid and client_info=1 on every password grant, and MSAL4J returns no account
         // (which azure-identity dereferences) unless the response carries both an ID token and client_info.
         String idToken = Scopes.values(request.scope()).contains("openid")
