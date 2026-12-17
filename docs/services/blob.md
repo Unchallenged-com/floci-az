@@ -550,6 +550,33 @@ any other the container (`.../blobServices/default/containers/{c}`), queue (`...
 or table (`.../tableServices/default/tables/{t}`). Where Learn gives a choice ("write or add/action", "process/action
 or (delete and read)"), any one does.
 
+The Data Lake endpoint (`dfs`) is checked the same way. Learn's table lists no Data Lake operation, so each takes the
+action of the Blob operation it matches there:
+
+| Data Lake operation | Blob operation it matches | Action |
+|---|---|---|
+| List Filesystems | List Containers | `containers/read`, at the account |
+| Filesystem Create, Set Properties | Create Container, Set Container Metadata | `containers/write` |
+| Filesystem Get Properties | Get Container Properties | `containers/read` |
+| Filesystem Delete | Delete Container | `containers/delete` |
+| List Paths | List Blobs | `blobs/read` |
+| Path Read, Get Properties (`getStatus`, `getAccessControl`, `checkAccess` included) | Get Blob, Get Blob Properties | `blobs/read` |
+| Path Create (file or directory), Update (`append`, `flush`) | Put Blob, Append Block | `blobs/write` or `blobs/add/action` |
+| Path Update (`setProperties`), Lease | Set Blob Metadata, Lease Blob | `blobs/write` |
+| Path Delete | Delete Blob | `blobs/delete` |
+
+Learn's "Actions and attributes for Azure role assignment conditions for Azure Storage" names the rest: a rename (Path
+Create with `x-ms-rename-source`, "Rename a file or a directory") takes `blobs/move/action`, in the destination's
+filesystem and in the source's; Path Update `setAccessControl` takes `blobs/manageOwnership/action` ("Change ownership
+of a blob") with `x-ms-owner` or `x-ms-group`, and `blobs/modifyPermissions/action` ("Modify permissions of a blob")
+with `x-ms-permissions` or `x-ms-acl` (both when it sets both); `setAccessControlRecursive` takes
+`blobs/modifyPermissions/action`. On an account with a hierarchical namespace, on either endpoint,
+`blobs/runAsSuperUser/action` ("All data operations for accounts with hierarchical namespace enabled") allows any
+operation that takes a data action: the Storage Actions Blob Data Operator holds it, and with it renames and sets
+owners and ACLs without the actions those take. Every operation on a path is scoped to its filesystem. A Blob
+operation sent to the Data Lake host (`restype` or `comp`), as the Data Lake SDKs send Create File System as Create
+Container, takes the Blob operation's action.
+
 A refusal is `403 AuthorizationPermissionMismatch`, "This request is not authorized to perform this operation using
 this permission.": the code Learn's 403 troubleshooting guide gives for an insufficient RBAC role, with the message
 recorded errors of 2026 show:
@@ -574,15 +601,12 @@ blob"). A refusal on the destination is `403 AuthorizationPermissionMismatch`, o
 
 Emulator choices and gaps, with no source to settle them:
 
-- **Data Lake**: a request to the `dfs` endpoint is not checked by role. Learn's table lists no Data Lake operation;
-  only some actions are named elsewhere (a rename takes `blobs/move/action`, setting an ACL
-  `blobs/modifyPermissions/action`, changing an owner `blobs/manageOwnership/action`, in Learn's "Actions and
-  attributes for Azure role assignment conditions for Azure Storage"). On a hierarchical namespace account a request
-  the roles do not allow is then checked against the path's POSIX ACLs (Learn's "Access control model in Azure Data
-  Lake Storage"), on either endpoint, so a role check alone would refuse what an ACL grants. Doing it takes the
-  operations' data actions, the owner of each path as the principal that created it (floci-az records the same owner
-  for every path), and the ACL evaluation Learn's "Access control lists (ACLs) in Azure Data Lake Storage" describes.
-  Until then, a Blob request to a hierarchical namespace account is checked by role alone.
+- **Data Lake operations**: the actions of the table above, but for a rename and the access control changes, are
+  those of the Blob operation each matches, since no Learn page lists a Data Lake operation's action. `checkAccess`
+  takes `blobs/read` like the other property reads.
+- **POSIX ACLs**: on a hierarchical namespace account, Azure checks a path's ACLs when the caller's roles do not allow
+  the request (Learn's "Access control model in Azure Data Lake Storage"); floci-az checks roles only, so it refuses
+  what an ACL alone would grant.
 - **Put Blob, Copy Blob, Put Blob from URL, Snapshot Blob, Append Block, Incremental Copy**: Learn asks
   `blobs/write` to replace a blob and allows `blobs/add/action` to create one; the check runs before the operation
   knows which, so either is accepted.

@@ -14,8 +14,8 @@ import java.util.Optional;
  * for Blob service operations". An operation on the service is scoped to the account, any other to its container,
  * the lowest scope a role is assigned at.
  *
- * <p>Not covered, and so not checked by role: the Data Lake endpoint, whose operations that table does not list;
- * and the preflight {@code OPTIONS}, which is anonymous. A Put Blob, a Copy Blob or a Put Blob from URL takes
+ * <p>The Data Lake endpoint has its own ({@link DataLakeRoleActions}). Not covered, and so not checked by role: the
+ * preflight {@code OPTIONS}, which is anonymous. A Put Blob, a Copy Blob or a Put Blob from URL takes
  * {@code blobs/write} or {@code blobs/add/action}: Learn's "add" for a new blob and "write" to replace one cannot be
  * told apart before the operation runs. A write that sets tags takes {@code blobs/tags/write} too. The source of a
  * copy is checked apart ({@link #copySource}).
@@ -38,7 +38,7 @@ final class BlobRoleActions {
     /** What the request needs; empty for a request no role is checked for. */
     static Optional<Operation> of(AzureRequest request, String container, String blob) {
         String method = request.method().toUpperCase(Locale.ROOT);
-        if ("OPTIONS".equals(method) || BlobServiceHandler.isDataLakeRequest(request)) {
+        if ("OPTIONS".equals(method)) {
             return Optional.empty();
         }
         Map<String, String> query = request.queryParams();

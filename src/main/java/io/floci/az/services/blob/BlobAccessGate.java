@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -71,9 +72,11 @@ public class BlobAccessGate {
      *                    alone decides: a live probe against Azure on 2026-12-13 refused an anonymous read on an
      *                    account that disallows public access with the same {@code 401 NoAuthenticationInformation}
      *                    and challenge as a private container
+     * @param hierarchical whether the account has a hierarchical namespace, where roles are checked as
+     *                     {@link DataLakeRoleActions} says
      */
     public Optional<Response> refusal(AzureRequest request, String path,
-                                      Function<String, Optional<String>> publicLevel) {
+                                      Function<String, Optional<String>> publicLevel, BooleanSupplier hierarchical) {
         if (!config.strictStorageAccess()) {
             return Optional.empty();
         }
@@ -92,7 +95,7 @@ public class BlobAccessGate {
             return sasRefusal(request, auth, container, blob);
         }
         if (auth.type() == AuthType.BEARER) {
-            return bearerRefusal(request, container, blob);
+            return bearerRefusal(request, container, blob, hierarchical.getAsBoolean());
         }
         return anonymousRefusal(request, container, blob, publicLevel, () -> noAuthenticationInformation(request));
     }
@@ -361,8 +364,13 @@ public class BlobAccessGate {
         return sasAuthorization.authorizeRenameSource(request, source.filesystem(), source.path(), token);
     }
 
-    /** The token's check, then, under {@code strict-data-roles}, its principal's role ({@link BlobRoleActions}). */
-    private Optional<Response> bearerRefusal(AzureRequest request, String container, String blob) {
+    /**
+     * The token's check, then, under {@code strict-data-roles}, its principal's role: {@link BlobRoleActions} on the
+     * Blob endpoint, {@link DataLakeRoleActions} on the Data Lake endpoint, where a rename also needs its action in the
+     * source's filesystem.
+     */
+    private Optional<Response> bearerRefusal(AzureRequest request, String container, String blob,
+                                             boolean hierarchical) {
         Set<String> audiences =
                 StorageAudiences.forRequest(request, config.cloud().defaultCloud(), CloudSuffix.BLOB, CloudSuffix.DFS);
         Optional<Response> invalid =
@@ -372,15 +380,39 @@ public class BlobAccessGate {
         if (invalid.isPresent()) {
             return invalid;
         }
-        return dataRoles.refusal(request, BlobRoleActions.of(request, container, blob)).map(StorageAccessRefusal::toXml);
+        if (!BlobServiceHandler.isDataLakeRequest(request)) {
+            return roleRefusal(request, BlobRoleActions.of(request, container, blob), hierarchical);
+        }
+        Optional<Response> refused = roleRefusal(request, DataLakeRoleActions.of(request, container, blob), true);
+        if (refused.isPresent() || blob == null || !isDataLakeRename(request)) {
+            return refused;
+        }
+        BlobServiceHandler.RenameSource source =
+                BlobServiceHandler.parseDataLakeRenameSource(request.headers().getHeaderString("x-ms-rename-source"));
+        // A malformed source is the handler's 400 (InvalidSourceUri), not an authorization failure.
+        return source == null ? Optional.empty()
+                : roleRefusal(request, DataLakeRoleActions.renameSource(source.filesystem()), true);
+    }
+
+    private Optional<Response> roleRefusal(AzureRequest request, Optional<StorageDataRoles.Operation> operation,
+                                           boolean hierarchical) {
+        Optional<StorageDataRoles.Operation> checked =
+                hierarchical ? operation.map(DataLakeRoleActions::onHierarchicalNamespace) : operation;
+        return dataRoles.refusal(request, checked).map(StorageAccessRefusal::toXml);
     }
 
     /**
      * Under {@code strict-data-roles}, whether the principal of {@code authorization}, a Bearer token already
      * accepted, may read a copy's source blob ({@link BlobRoleActions#copySource}).
+     *
+     * @param hierarchical whether the source account has a hierarchical namespace
      */
-    public boolean copySourceReadable(AzureRequest request, String authorization, String account, String container) {
-        return dataRoles.refusal(request, authorization, account, BlobRoleActions.copySource(request, container)).isEmpty();
+    public boolean copySourceReadable(AzureRequest request, String authorization, String account, String container,
+                                      boolean hierarchical) {
+        Optional<StorageDataRoles.Operation> operation = BlobRoleActions.copySource(request, container);
+        Optional<StorageDataRoles.Operation> checked =
+                hierarchical ? operation.map(DataLakeRoleActions::onHierarchicalNamespace) : operation;
+        return dataRoles.refusal(request, authorization, account, checked).isEmpty();
     }
 
     /**

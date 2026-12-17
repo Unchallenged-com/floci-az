@@ -229,7 +229,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         String resolvedPath = resolveDotSegments(path);
         String gatedPath = resolvedPath == null ? path : resolvedPath;
         Optional<Response> refusal = accessGate.refusal(request, gatedPath,
-                container -> publicAccessLevel(request.accountName(), container));
+                container -> publicAccessLevel(request.accountName(), container),
+                () -> isHierarchicalNamespaceEnabled(request.accountName()));
         Response response;
         if (request.authContext() != null && !request.authContext().isValid()) {
             response = AuthenticationFailed.xml(request.authContext().failureDetail());
@@ -2005,7 +2006,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * message in the copy-source headers and elements as {@link #copySourceRefused} writes them.
      */
     private Response copySourceRoleRefusal(AzureRequest request, String authorization, CopySource source) {
-        if (accessGate.copySourceReadable(request, authorization, source.account(), source.container())) {
+        if (accessGate.copySourceReadable(request, authorization, source.account(), source.container(),
+                isHierarchicalNamespaceEnabled(source.account()))) {
             return null;
         }
         StorageAccessRefusal refusal = StorageAccessRefusal.permissionMismatch();
@@ -3947,7 +3949,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             return Optional.of(AuthenticationFailed.xml(auth.failureDetail()));
         }
         return accessGate.refusal(subRequest, path,
-                container -> publicAccessLevel(subRequest.accountName(), container));
+                container -> publicAccessLevel(subRequest.accountName(), container),
+                () -> isHierarchicalNamespaceEnabled(subRequest.accountName()));
     }
 
     private Response snapshotBlob(AzureRequest request, String containerName, String blobName) {
