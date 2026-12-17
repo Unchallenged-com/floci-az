@@ -69,6 +69,10 @@ as the caller reached floci-az, and its key-values are that account's. A store h
 (`Endpoint=...;Id=...;Secret=...`). `regenerateKey` gives the key a new value and keeps its id. As in Azure,
 `disableLocalAuth: true` deletes the keys (`listKeys` answers none), and setting it back to `false` makes four new ones.
 
+A store's `id` names it lowercase, and its `name` keeps the case it was created with, as Azure's recorded reads show;
+only the `201` of a create or a recover answers the id as the request spelled it. A deleted store's `id` and
+`configurationStoreId` name it lowercase too.
+
 Deleting a Standard or Premium store soft-deletes it, as
 [Soft delete in Azure App Configuration](https://learn.microsoft.com/azure/azure-app-configuration/concept-soft-delete)
 describes; Free and Developer stores, which have no soft delete, are deleted with their key-values at once.
@@ -94,8 +98,6 @@ How it departs from Azure:
 - No public source gives Azure's code for a taken name, for a purge refused by purge protection, or for a create over
   a deleted store's name: the first and the last answer as above, the purge `409 Conflict`. Nor does one say what a
   `createMode: Recover` with no deleted store to recover answers: it creates the store.
-- A store keeps the id casing of the request that created it, and a deleted store's id that of its name; Azure's
-  recordings show both lowercase.
 - The retention period and purge protection can be changed after creation; Learn says neither can (purge protection
   can't be disabled once enabled), but no public source gives the refusal.
 - A key's value is 256 random bits, base64; Azure does not document the format. A `regenerateKey` naming an id the

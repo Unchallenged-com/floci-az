@@ -97,10 +97,10 @@ class AppConfigDeletedStoresTest {
         given().get(store("SoftDeleted") + API).then().statusCode(404);
         Response deleted = given().get(deleted("SoftDeleted") + API);
         deleted.then().statusCode(200)
-                .body("id", equalTo(deleted("SoftDeleted")))
+                .body("id", equalTo(deleted("softdeleted")))
                 .body("name", equalTo("SoftDeleted"))
                 .body("type", equalTo("Microsoft.AppConfiguration/deletedConfigurationStores"))
-                .body("properties.configurationStoreId", equalTo(store("SoftDeleted")))
+                .body("properties.configurationStoreId", equalTo(store("softdeleted")))
                 .body("properties.location", equalTo("eastus"))
                 .body("properties.tags.key", equalTo("value"))
                 .body("properties.purgeProtectionEnabled", equalTo(false))

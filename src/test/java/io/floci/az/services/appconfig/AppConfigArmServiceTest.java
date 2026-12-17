@@ -85,6 +85,25 @@ class AppConfigArmServiceTest {
     }
 
     @Test
+    void aProvisionedStoresIdNamesItLowercaseAndItsNameKeepsItsCase() {
+        put(store("MixedCase-Store"), STORE_BODY).then().statusCode(201)
+                .body("id", equalTo(store("MixedCase-Store")))
+                .body("name", equalTo("MixedCase-Store"));
+
+        given().get(store("MixedCase-Store") + API).then().statusCode(200)
+                .body("id", equalTo(store("mixedcase-store")))
+                .body("name", equalTo("MixedCase-Store"));
+        given().get(stores("rg") + API).then().statusCode(200)
+                .body("value.id", hasItem(store("mixedcase-store")));
+        given().contentType("application/json").body("{\"tags\": {\"env\": \"prod\"}}")
+                .patch(store("MIXEDCASE-STORE") + API).then().statusCode(200)
+                .body("id", equalTo(store("mixedcase-store")))
+                .body("name", equalTo("MixedCase-Store"));
+        put(store("MixedCase-Store"), STORE_BODY).then().statusCode(200)
+                .body("id", equalTo(store("mixedcase-store")));
+    }
+
+    @Test
     void aStoreHasTwoReadWriteAndTwoReadOnlyKeysWithTheirConnectionStrings() {
         put(store("keys-store"), STORE_BODY).then().statusCode(201);
 
