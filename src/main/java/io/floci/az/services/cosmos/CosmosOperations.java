@@ -15,8 +15,11 @@ final class CosmosOperations {
 
     static final int MAX_TRACKED_OPERATIONS = 1024;
 
-    /** One operation: the subscription it belongs to and the body its result URL answers. */
-    record Operation(String subscriptionId, Map<String, Object> result) {
+    /**
+     * One operation: the subscription it belongs to, and the status and body its result URL answers; a null body is
+     * none.
+     */
+    record Operation(String subscriptionId, int resultStatus, Map<String, Object> result) {
     }
 
     private final Map<String, Operation> operations = new LinkedHashMap<>() {
@@ -26,10 +29,13 @@ final class CosmosOperations {
         }
     };
 
-    /** Records a finished write of {@code subscriptionId} whose result URL answers {@code result}; its id. */
-    synchronized String issue(String subscriptionId, Map<String, Object> result) {
+    /**
+     * Records a finished write of {@code subscriptionId} whose result URL answers {@code resultStatus} with
+     * {@code result}, or with no body when it is null; its id.
+     */
+    synchronized String issue(String subscriptionId, int resultStatus, Map<String, Object> result) {
         String id = UUID.randomUUID().toString();
-        operations.put(id, new Operation(subscriptionId, result));
+        operations.put(id, new Operation(subscriptionId, resultStatus, result));
         return id;
     }
 

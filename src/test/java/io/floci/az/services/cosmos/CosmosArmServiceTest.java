@@ -2,6 +2,7 @@ package io.floci.az.services.cosmos;
 
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -83,7 +84,13 @@ class CosmosArmServiceTest {
 
     private static void createDatabase(String account, String name) {
         put(database(account, name), "{\"properties\": {\"resource\": {\"id\": \"" + name + "\"}, \"options\": {}}}")
-                .then().statusCode(200);
+                .then().statusCode(202);
+    }
+
+    /** A long-running write's {@code 202 {"status": "Enqueued"}}, and what its result URL answers: the resource. */
+    private static ValidatableResponse written(Response accepted) {
+        accepted.then().statusCode(202).body("status", equalTo("Enqueued"));
+        return given().get(pathOf(accepted.header("Location"))).then().statusCode(200);
     }
 
     // ── Accounts ─────────────────────────────────────────────────────────────
@@ -91,14 +98,13 @@ class CosmosArmServiceTest {
     @Test
     void creatingAnAccountAnswersItProvisionedWithItsDataPlaneEndpoint() {
         put(account("cosmos-alpha"), ACCOUNT_BODY).then().statusCode(200)
-                .header("Azure-AsyncOperation", nullValue())
                 .body("id", equalTo(account("cosmos-alpha")))
                 .body("name", equalTo("cosmos-alpha"))
                 .body("type", equalTo("Microsoft.DocumentDB/databaseAccounts"))
                 .body("location", equalTo("eastus"))
                 .body("kind", equalTo("GlobalDocumentDB"))
                 .body("tags.env", equalTo("test"))
-                .body("properties.provisioningState", equalTo("Succeeded"))
+                .body("properties.provisioningState", equalTo("Creating"))
                 .body("properties.documentEndpoint", endsWith("/cosmos-alpha-cosmos/"))
                 .body("properties.databaseAccountOfferType", equalTo("Standard"))
                 .body("properties.consistencyPolicy.defaultConsistencyLevel", equalTo("Session"))
@@ -112,7 +118,8 @@ class CosmosArmServiceTest {
 
         given().get(account("cosmos-alpha") + API).then().statusCode(200)
                 .body("properties.provisioningState", equalTo("Succeeded"));
-        put(account("cosmos-alpha"), ACCOUNT_BODY).then().statusCode(200);
+        put(account("cosmos-alpha"), ACCOUNT_BODY).then().statusCode(200)
+                .body("properties.provisioningState", equalTo("Updating"));
     }
 
     /** azurerm 4.x sends {@code "backupPolicy": null} for an account without a {@code backup} block. */
@@ -253,6 +260,77 @@ class CosmosArmServiceTest {
     }
 
     @Test
+    void anAccountWriteAnswersItsLongRunningOperation() {
+        // DatabaseAccounts_CreateOrUpdate and _Update, as 2025 and 2026 recordings answer them: 200 with the account
+        // Creating or Updating, the operation's status under the account's location, its result under the account,
+        // which the REST spec gives as the account (final-state-via: location).
+        Response created = put(account("cosmos-lro-account"), ACCOUNT_BODY);
+        created.then().statusCode(200).body("properties.provisioningState", equalTo("Creating"));
+        String status = pathOf(created.header("Azure-AsyncOperation"));
+        String result = pathOf(created.header("Location"));
+        assertTrue(status.startsWith("/subscriptions/" + SUB
+                + "/providers/Microsoft.DocumentDB/locations/eastus/operationsStatus/"), status);
+        assertTrue(result.startsWith(account("cosmos-lro-account") + "/operationResults/"), result);
+        given().get(status).then().statusCode(200).body("status", equalTo("Succeeded"));
+        given().get(result).then().statusCode(200)
+                .body("id", equalTo(account("cosmos-lro-account")))
+                .body("properties.provisioningState", equalTo("Succeeded"));
+
+        Response patched = given().contentType("application/json").body("{\"tags\": {\"env\": \"prod\"}}")
+                .patch(account("cosmos-lro-account") + API);
+        patched.then().statusCode(200).body("properties.provisioningState", equalTo("Updating"));
+        given().get(pathOf(patched.header("Location"))).then().statusCode(200).body("tags.env", equalTo("prod"));
+        assertNotNull(patched.header("Azure-AsyncOperation"));
+    }
+
+    @Test
+    void deletingAnAccountIsALongRunningOperationWhoseResultIsUnderItsLocation() {
+        // DatabaseAccounts_Delete, as a 2026 recording answers it: 202 {"status": "Enqueued"}, the result under the
+        // location's operationResults, answering 200 with no body.
+        createAccount("cosmos-lro-gone");
+        Response deleted = given().delete(account("cosmos-lro-gone") + API);
+        deleted.then().statusCode(202).body("status", equalTo("Enqueued"));
+        String result = pathOf(deleted.header("Location"));
+        assertTrue(result.startsWith("/subscriptions/" + SUB
+                + "/providers/Microsoft.DocumentDB/locations/eastus/operationResults/"), result);
+        given().get(pathOf(deleted.header("Azure-AsyncOperation"))).then().statusCode(200)
+                .body("status", equalTo("Succeeded"));
+        assertEquals("", given().get(result).then().statusCode(200).extract().asString());
+
+        given().delete(account("cosmos-lro-gone") + API).then().statusCode(204);
+    }
+
+    @Test
+    void databaseContainerAndThroughputWritesAreLongRunningOperations() {
+        // SqlResources writes, as 2026 recordings answer them: 202 {"status": "Enqueued"} with both URLs; a PUT's
+        // result is the resource (the REST spec's final state), a delete's is 204.
+        createAccount("cosmos-lro-children");
+        Response database = put(database("cosmos-lro-children", "shop"),
+                "{\"properties\": {\"resource\": {\"id\": \"shop\"}, \"options\": {\"throughput\": 400}}}");
+        written(database).body("id", equalTo(database("cosmos-lro-children", "shop")));
+        assertTrue(pathOf(database.header("Azure-AsyncOperation")).startsWith("/subscriptions/" + SUB
+                + "/providers/Microsoft.DocumentDB/locations/eastus/operationsStatus/"));
+        assertTrue(pathOf(database.header("Location"))
+                .startsWith(database("cosmos-lro-children", "shop") + "/operationResults/"));
+
+        written(put(container("cosmos-lro-children", "shop", "orders"), CONTAINER_BODY))
+                .body("properties.resource.id", equalTo("orders"));
+        written(put(database("cosmos-lro-children", "shop") + "/throughputSettings/default",
+                "{\"properties\": {\"resource\": {\"throughput\": 600}}}"))
+                .body("properties.resource.throughput", equalTo(600));
+
+        for (String deleted : new String[] {container("cosmos-lro-children", "shop", "orders"),
+                database("cosmos-lro-children", "shop")}) {
+            Response accepted = given().delete(deleted + API);
+            accepted.then().statusCode(202).body("status", equalTo("Enqueued"));
+            assertTrue(pathOf(accepted.header("Location")).startsWith(deleted + "/operationResults/"));
+            given().get(pathOf(accepted.header("Azure-AsyncOperation"))).then().statusCode(200)
+                    .body("status", equalTo("Succeeded"));
+            given().get(pathOf(accepted.header("Location"))).then().statusCode(204);
+        }
+    }
+
+    @Test
     void regeneratingAKeyOfNoKindOrOfAMissingAccountIsRefused() {
         createAccount("cosmos-badkind");
 
@@ -271,7 +349,7 @@ class CosmosArmServiceTest {
         String secondary = given().post(account("cosmos-reborn") + "/listKeys" + API).then().statusCode(200)
                 .extract().path("secondaryMasterKey");
 
-        given().delete(account("cosmos-reborn") + API).then().statusCode(204);
+        given().delete(account("cosmos-reborn") + API).then().statusCode(202);
         createAccount("cosmos-reborn");
 
         given().post(account("cosmos-reborn") + "/listKeys" + API).then().statusCode(200)
@@ -293,7 +371,7 @@ class CosmosArmServiceTest {
         createDatabase("cosmos-gone", "inventory");
         given().get("/cosmos-gone-cosmos/dbs/inventory").then().statusCode(200);
 
-        given().delete(account("cosmos-gone") + API).then().statusCode(204);
+        given().delete(account("cosmos-gone") + API).then().statusCode(202);
 
         given().get(account("cosmos-gone") + API).then().statusCode(404);
         given().get("/cosmos-gone-cosmos/dbs/inventory").then().statusCode(404);
@@ -307,7 +385,7 @@ class CosmosArmServiceTest {
     void aDatabaseAndContainerMadeThroughArmAreServedByTheDataPlane() {
         createAccount("cosmos-arm");
         createDatabase("cosmos-arm", "shop");
-        put(container("cosmos-arm", "shop", "orders"), CONTAINER_BODY).then().statusCode(200)
+        written(put(container("cosmos-arm", "shop", "orders"), CONTAINER_BODY))
                 .body("id", equalTo(container("cosmos-arm", "shop", "orders")))
                 .body("type", equalTo("Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers"))
                 .body("properties.resource.id", equalTo("orders"))
@@ -344,11 +422,10 @@ class CosmosArmServiceTest {
     void puttingAContainerAgainReplacesItButKeepsItsPartitionKey() {
         createAccount("cosmos-replace");
         createDatabase("cosmos-replace", "shop");
-        put(container("cosmos-replace", "shop", "orders"), CONTAINER_BODY).then().statusCode(200);
+        put(container("cosmos-replace", "shop", "orders"), CONTAINER_BODY).then().statusCode(202);
 
-        put(container("cosmos-replace", "shop", "orders"), CONTAINER_BODY.replace("\"kind\": \"Hash\"}",
-                "\"kind\": \"Hash\"}, \"defaultTtl\": 60"))
-                .then().statusCode(200)
+        written(put(container("cosmos-replace", "shop", "orders"), CONTAINER_BODY.replace("\"kind\": \"Hash\"}",
+                "\"kind\": \"Hash\"}, \"defaultTtl\": 60")))
                 .body("properties.resource.defaultTtl", equalTo(60));
         put(container("cosmos-replace", "shop", "orders"), CONTAINER_BODY.replace("/customerId", "/region"))
                 .then().statusCode(400)
@@ -365,7 +442,7 @@ class CosmosArmServiceTest {
                 .post("/cosmos-sdk-ru-cosmos/dbs/catalog/colls").then().statusCode(201);
 
         put(container("cosmos-sdk-ru", "catalog", "items") + "/throughputSettings/default",
-                "{\"properties\": {\"resource\": {\"throughput\": 400}}}").then().statusCode(200);
+                "{\"properties\": {\"resource\": {\"throughput\": 400}}}").then().statusCode(202);
 
         given().get(container("cosmos-sdk-ru", "catalog", "items") + API).then().statusCode(200)
                 .body("properties.resource.partitionKey.version", equalTo(2));
@@ -377,12 +454,12 @@ class CosmosArmServiceTest {
         createDatabase("cosmos-analytics", "shop");
         String withTtl = "{\"properties\": {\"resource\": {\"id\": \"orders\", \"partitionKey\": {\"paths\":"
                 + " [\"/customerId\"], \"kind\": \"Hash\"}, \"analyticalStorageTtl\": %d}, \"options\": {}}}";
-        put(container("cosmos-analytics", "shop", "orders"), String.format(withTtl, -1)).then().statusCode(200)
+        written(put(container("cosmos-analytics", "shop", "orders"), String.format(withTtl, -1)))
                 .body("properties.resource.analyticalStorageTtl", equalTo(-1));
 
-        put(container("cosmos-analytics", "shop", "orders"), String.format(withTtl, 3600)).then().statusCode(200)
+        written(put(container("cosmos-analytics", "shop", "orders"), String.format(withTtl, 3600)))
                 .body("properties.resource.analyticalStorageTtl", equalTo(3600));
-        put(container("cosmos-analytics", "shop", "orders"), CONTAINER_BODY).then().statusCode(200)
+        written(put(container("cosmos-analytics", "shop", "orders"), CONTAINER_BODY))
                 .body("properties.resource.analyticalStorageTtl", equalTo(3600));
     }
 
@@ -410,7 +487,7 @@ class CosmosArmServiceTest {
         String database = accounts(SUB, "containers") + "/cosmos-typed/sqlDatabases/shop";
         put(accounts(SUB, "containers") + "/cosmos-typed", ACCOUNT_BODY).then().statusCode(200);
         put(database, "{\"properties\": {\"resource\": {\"id\": \"shop\"}, \"options\": {\"throughput\": 400}}}")
-                .then().statusCode(200);
+                .then().statusCode(202);
 
         given().get(database + "/throughputSettings/default" + API).then().statusCode(200)
                 .body("type", equalTo("Microsoft.DocumentDB/databaseAccounts/sqlDatabases/throughputSettings"));
@@ -420,15 +497,15 @@ class CosmosArmServiceTest {
     void containersAndDatabasesNamedApartOnlyByCaseKeepTheirOwnSettings() {
         createAccount("cosmos-case");
         put(database("cosmos-case", "Shop"), "{\"properties\": {\"resource\": {\"id\": \"Shop\"},"
-                + " \"options\": {\"throughput\": 500}}}").then().statusCode(200);
+                + " \"options\": {\"throughput\": 500}}}").then().statusCode(202);
         put(database("cosmos-case", "shop"), "{\"properties\": {\"resource\": {\"id\": \"shop\"},"
-                + " \"options\": {\"throughput\": 700}}}").then().statusCode(200);
+                + " \"options\": {\"throughput\": 700}}}").then().statusCode(202);
         String withThroughput = "{\"properties\": {\"resource\": {\"id\": \"%s\", \"partitionKey\":"
                 + " {\"paths\": [\"/customerId\"], \"kind\": \"Hash\"}}, \"options\": {\"throughput\": %d}}}";
         put(container("cosmos-case", "shop", "Items"), String.format(withThroughput, "Items", 400))
-                .then().statusCode(200);
+                .then().statusCode(202);
         put(container("cosmos-case", "shop", "items"), String.format(withThroughput, "items", 800))
-                .then().statusCode(200);
+                .then().statusCode(202);
 
         given().get(database("cosmos-case", "Shop") + "/throughputSettings/default" + API).then().statusCode(200)
                 .body("properties.resource.throughput", equalTo(500));
@@ -437,8 +514,8 @@ class CosmosArmServiceTest {
         given().get(container("cosmos-case", "shop", "Items") + "/throughputSettings/default" + API).then()
                 .statusCode(200).body("properties.resource.throughput", equalTo(400));
 
-        given().delete(container("cosmos-case", "shop", "items") + API).then().statusCode(204);
-        given().delete(database("cosmos-case", "Shop") + API).then().statusCode(204);
+        given().delete(container("cosmos-case", "shop", "items") + API).then().statusCode(202);
+        given().delete(database("cosmos-case", "Shop") + API).then().statusCode(202);
         given().get(container("cosmos-case", "shop", "Items") + "/throughputSettings/default" + API).then()
                 .statusCode(200).body("properties.resource.throughput", equalTo(400));
         given().get(database("cosmos-case", "shop") + "/throughputSettings/default" + API).then().statusCode(200)
@@ -479,9 +556,9 @@ class CosmosArmServiceTest {
                     return given().delete(account("cosmos-race") + API).statusCode();
                 });
                 start.countDown();
-                assertEquals(204, delete.get(30, TimeUnit.SECONDS));
+                assertEquals(202, delete.get(30, TimeUnit.SECONDS));
                 int created = create.get(30, TimeUnit.SECONDS);
-                assertTrue(created == 200 || created == 404, "database PUT answered " + created);
+                assertTrue(created == 202 || created == 404, "database PUT answered " + created);
 
                 given().get("/cosmos-race-cosmos/dbs/shop").then().statusCode(404);
             }
@@ -525,7 +602,7 @@ class CosmosArmServiceTest {
         put(container("cosmos-serverless", "shop", "orders"), CONTAINER_BODY.replace("\"options\": {}",
                 "\"options\": {\"autoscaleSettings\": {\"maxThroughput\": 4000}}")).then().statusCode(400);
         given().get("/cosmos-serverless-cosmos/dbs/shop/colls/orders").then().statusCode(404);
-        put(container("cosmos-serverless", "shop", "orders"), CONTAINER_BODY).then().statusCode(200);
+        put(container("cosmos-serverless", "shop", "orders"), CONTAINER_BODY).then().statusCode(202);
     }
 
     @Test
@@ -538,7 +615,7 @@ class CosmosArmServiceTest {
                 "\"options\": {\"throughput\": 4000000000}")).then().statusCode(400);
         given().get("/cosmos-ru-cosmos/dbs/shop/colls/orders").then().statusCode(404);
 
-        put(container("cosmos-ru", "shop", "orders"), CONTAINER_BODY).then().statusCode(200);
+        put(container("cosmos-ru", "shop", "orders"), CONTAINER_BODY).then().statusCode(202);
         put(container("cosmos-ru", "shop", "orders") + "/throughputSettings/default", "{\"properties\": {\"resource\":"
                 + " {\"throughput\": 400, \"autoscaleSettings\": {\"maxThroughput\": 4000}}}}").then().statusCode(400);
         given().get(container("cosmos-ru", "shop", "orders") + "/throughputSettings/default" + API).then()
@@ -560,15 +637,18 @@ class CosmosArmServiceTest {
     void deletingAContainerAndADatabaseRemovesThemFromTheDataPlane() {
         createAccount("cosmos-del");
         createDatabase("cosmos-del", "shop");
-        put(container("cosmos-del", "shop", "orders"), CONTAINER_BODY).then().statusCode(200);
+        put(container("cosmos-del", "shop", "orders"), CONTAINER_BODY).then().statusCode(202);
 
-        given().delete(container("cosmos-del", "shop", "orders") + API).then().statusCode(204);
+        given().delete(container("cosmos-del", "shop", "orders") + API).then().statusCode(202);
         given().get("/cosmos-del-cosmos/dbs/shop/colls/orders").then().statusCode(404);
         given().get(container("cosmos-del", "shop", "orders") + API).then().statusCode(404);
+        // ARM's resource provider contract: deleting what is not there is 204.
+        given().delete(container("cosmos-del", "shop", "orders") + API).then().statusCode(204);
 
-        given().delete(database("cosmos-del", "shop") + API).then().statusCode(204);
+        given().delete(database("cosmos-del", "shop") + API).then().statusCode(202);
         given().get("/cosmos-del-cosmos/dbs/shop").then().statusCode(404);
         given().get(database("cosmos-del", "shop") + API).then().statusCode(404);
+        given().delete(database("cosmos-del", "shop") + API).then().statusCode(204);
     }
 
     // ── Throughput ───────────────────────────────────────────────────────────
@@ -578,9 +658,9 @@ class CosmosArmServiceTest {
         createAccount("cosmos-cli");
         createDatabase("cosmos-cli", "shop");
         // The body az cosmosdb sql container create --throughput 400 sends.
-        put(container("cosmos-cli", "shop", "orders"), "{\"properties\": {\"options\": {\"throughput\": \"400\"},"
+        written(put(container("cosmos-cli", "shop", "orders"), "{\"properties\": {\"options\": {\"throughput\": \"400\"},"
                 + " \"resource\": {\"id\": \"orders\", \"partitionKey\": {\"paths\": [\"/category\"],"
-                + " \"kind\": \"Hash\"}}}}").then().statusCode(200)
+                + " \"kind\": \"Hash\"}}}}"))
                 .body("properties.options.throughput", equalTo(400));
 
         given().get(container("cosmos-cli", "shop", "orders") + API).then()
@@ -591,7 +671,7 @@ class CosmosArmServiceTest {
                 .body("properties.resource.throughput", equalTo(400));
         put(database("cosmos-cli", "auto"), "{\"properties\": {\"options\": {\"autoscaleSettings\":"
                 + " {\"maxThroughput\": \"4000\", \"note\": \"kept\"}}, \"resource\": {\"id\": \"auto\"}}}")
-                .then().statusCode(200);
+                .then().statusCode(202);
         given().get(database("cosmos-cli", "auto") + API).then()
                 .statusCode(200)
                 .body("properties.options.autoscaleSettings.maxThroughput", equalTo(4000))
@@ -609,17 +689,17 @@ class CosmosArmServiceTest {
 
         put(database("cosmos-ru", "provisioned"),
                 "{\"properties\": {\"resource\": {\"id\": \"provisioned\"}, \"options\": {\"throughput\": 400}}}")
-                .then().statusCode(200);
+                .then().statusCode(202);
         given().get(database("cosmos-ru", "provisioned") + "/throughputSettings/default" + API).then()
                 .statusCode(200)
                 .body("name", equalTo("default"))
                 .body("properties.resource.throughput", equalTo(400));
 
-        put(database("cosmos-ru", "provisioned") + "/throughputSettings/default",
-                "{\"properties\": {\"resource\": {\"throughput\": 800}}}").then().statusCode(200)
+        written(put(database("cosmos-ru", "provisioned") + "/throughputSettings/default",
+                "{\"properties\": {\"resource\": {\"throughput\": 800}}}"))
                 .body("properties.resource.throughput", equalTo(800));
         put(database("cosmos-ru", "provisioned"),
-                "{\"properties\": {\"resource\": {\"id\": \"provisioned\"}, \"options\": {}}}").then().statusCode(200);
+                "{\"properties\": {\"resource\": {\"id\": \"provisioned\"}, \"options\": {}}}").then().statusCode(202);
         given().get(database("cosmos-ru", "provisioned") + "/throughputSettings/default" + API).then()
                 .statusCode(200)
                 .body("properties.resource.throughput", equalTo(800));

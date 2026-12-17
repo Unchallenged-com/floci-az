@@ -62,12 +62,14 @@ import java.util.UUID;
  *
  * <p>How floci-az departs from Azure:
  * <ul>
- *   <li>Every write is long-running in Azure. floci-az finishes it before answering, so the body already reads
- *       {@code Succeeded} and no polling header is sent, except for {@code regenerateKey} and the role definition and
- *       assignment writes, which answer as a 2025 and a 2026 recording do: {@code 202 {"status": "Enqueued"}}, with
- *       {@code Azure-AsyncOperation} ({@code locations/{l}/operationsStatus/{id}}, {@code {"status": "Succeeded"}})
- *       and {@code Location} ({@code .../operationResults/{id}}: {@code {"status": "Succeeded"}}, or the resource a
- *       PUT wrote, the final state the REST spec gives).</li>
+ *   <li>Every write is long-running in Azure, and answers as 2025 and 2026 recordings do: {@code 202
+ *       {"status": "Enqueued"}}, or for an account PUT and PATCH {@code 200} with the account {@code Creating} or
+ *       {@code Updating}, with {@code Azure-AsyncOperation} ({@code locations/{l}/operationsStatus/{id}}) and
+ *       {@code Location} ({@code .../operationResults/{id}}). floci-az finishes the write before answering, so the
+ *       status reads {@code Succeeded} at once, and the result answers the written resource (the REST spec's final
+ *       state), {@code {"status": "Succeeded"}} for a key regeneration and a role delete, {@code 204} for a
+ *       database or container delete, and {@code 200} with no body for an account delete, whose result sits under
+ *       {@code locations/{l}/operationResults/{id}}.</li>
  *   <li>An ARM account is the data-plane account of the same name, served at {@code /{account}-cosmos/}, which is
  *       the {@code documentEndpoint} every location answers. Its databases and containers are the data plane's own
  *       records, so one created through either plane is seen by the other. Only what the data plane does not model
@@ -236,7 +238,7 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
                 case "GET" -> accounts.get(id).map(stored -> ok(accountBody(req, stored.value())))
                         .orElseGet(() -> notFound(id, "databaseAccounts"));
                 case "PATCH" -> patchAccount(req, id);
-                case "DELETE" -> deleteAccount(id);
+                case "DELETE" -> deleteAccount(req, id);
                 default -> methodNotAllowed();
             };
         }
@@ -345,7 +347,21 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
             return account;
         });
         LOG.infov("ARM: {0} Cosmos DB account {1}", written.created() ? "created" : "updated", id.id());
-        return ok(accountBody(req, written.stored().value()));
+        return accountWritten(req, written.stored().value(), written.created() ? "Creating" : "Updating");
+    }
+
+    /**
+     * {@code 200} with the account {@code provisioningState} names, and the headers of its long-running operation,
+     * as 2025 and 2026 recordings answer a create, a replace and an update: the result URL under the account
+     * answers the account, the REST spec's final state.
+     */
+    private Response accountWritten(AzureRequest req, Map<String, Object> account, String provisioningState) {
+        Map<String, Object> finished = accountBody(req, account);
+        Map<String, Object> answered = new LinkedHashMap<>(finished);
+        Map<String, Object> properties = new LinkedHashMap<>(ArmJson.cast(finished.get("properties")));
+        properties.put("provisioningState", provisioningState);
+        answered.put("properties", properties);
+        return longRunning(req, account, 200, answered, idOf(account), 200, finished);
     }
 
     /** {@code DatabaseAccounts_Update}: tags and identity replace the account's; properties merge key by key. */
@@ -375,15 +391,16 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
                     updated.put("lastModifiedAt", now());
                     return updated;
                 })
-                .map(stored -> ok(accountBody(req, stored.value())))
+                .map(stored -> accountWritten(req, stored.value(), "Updating"))
                 .orElseGet(() -> notFound(id, "databaseAccounts"));
     }
 
     /**
-     * {@code DatabaseAccounts_Delete}: removes the account with its databases, containers and documents. Always
-     * {@code 204}: the delete is done when it answers, and Azure answers a missing account the same way.
+     * {@code DatabaseAccounts_Delete}: removes the account with its databases, containers and documents, before the
+     * {@code 202} of its long-running operation, whose result sits under the account's location and answers
+     * {@code 200} with no body, as a 2026 recording does. {@code 204} for an account that is not there.
      */
-    private Response deleteAccount(ArmResourceId id) {
+    private Response deleteAccount(AzureRequest req, ArmResourceId id) {
         Optional<ArmResourceStore.Stored<Map<String, Object>>> found = accounts.get(id);
         if (found.isPresent()) {
             Map<String, Object> account = found.get().value();
@@ -394,6 +411,7 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
             roles.forgetAccount(idOf(account));
             accounts.delete(id);
             LOG.infov("ARM: deleted Cosmos DB account {0}", idOf(account));
+            return longRunning(req, account, 202, ENQUEUED, locationPath(account), 200, null);
         }
         return Response.noContent().build();
     }
@@ -443,24 +461,54 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
      */
     private Response accepted(AzureRequest req, Map<String, Object> account, String target,
                               Map<String, Object> result) {
-        String subscription = ArmResourceId.parse(idOf(account)).map(ArmResourceId::subscriptionId).orElse("");
-        String id = operations.issue(subscription, result);
+        return longRunning(req, account, 202, ENQUEUED, target, 200, result);
+    }
+
+    /**
+     * {@code 202} for a delete under {@code account} that removed {@code target}; its result answers {@code 204}, as
+     * 2026 recordings of database, container, stored procedure, trigger and function deletes do.
+     */
+    private Response acceptedDelete(AzureRequest req, Map<String, Object> account, String target) {
+        return longRunning(req, account, 202, ENQUEUED, target, 204, null);
+    }
+
+    /**
+     * A long-running write of {@code account}, already done, answered {@code status} with {@code body}: the status
+     * URL under the account's location, the result URL under {@code resultParent}, both with the request's
+     * api-version, and the status and body the result URL answers.
+     */
+    private Response longRunning(AzureRequest req, Map<String, Object> account, int status, Object body,
+                                 String resultParent, int resultStatus, Map<String, Object> result) {
+        String subscription = subscriptionOf(account);
+        String id = operations.issue(subscription, resultStatus, result);
         String base = RequestUrls.resolveBaseUrl(req, config);
         String apiVersion = req.queryParams() == null ? null : req.queryParams().get("api-version");
         String query = apiVersion == null ? "" : "?api-version=" + apiVersion;
-        String location = String.valueOf(account.get("location")).replace(" ", "").toLowerCase(Locale.ROOT);
-        return Response.status(202).entity(ENQUEUED).type("application/json")
-                .header("Azure-AsyncOperation", base + "/subscriptions/" + subscription + "/providers/"
-                        + CosmosArmSurface.NAMESPACE + "/locations/" + location + "/operationsStatus/" + id + query)
-                .header("Location", base + target + "/operationResults/" + id + query)
+        return Response.status(status).entity(body).type("application/json")
+                .header("Azure-AsyncOperation", base + locationPath(account) + "/operationsStatus/" + id + query)
+                .header("Location", base + resultParent + "/operationResults/" + id + query)
                 .build();
+    }
+
+    private static String subscriptionOf(Map<String, Object> account) {
+        return ArmResourceId.parse(idOf(account)).map(ArmResourceId::subscriptionId).orElse("");
+    }
+
+    /** {@code /subscriptions/{s}/providers/Microsoft.DocumentDB/locations/{l}}, {@code l} the account's location. */
+    private static String locationPath(Map<String, Object> account) {
+        String location = String.valueOf(account.get("location")).replace(" ", "").toLowerCase(Locale.ROOT);
+        return "/subscriptions/" + subscriptionOf(account) + "/providers/" + CosmosArmSurface.NAMESPACE
+                + "/locations/" + location;
     }
 
     /** An operation's status ({@code Succeeded}) or its result; {@code 404} for one this service did not issue. */
     private Response operation(AzureRequest req, String id, boolean status) {
         String subscription = scope(req).map(ArmScope::subscription).orElse("");
         return operations.get(subscription, id)
-                .map(found -> ok(status ? SUCCEEDED : found.result()))
+                .map(found -> status ? ok(SUCCEEDED) : found.result() == null
+                        ? Response.status(found.resultStatus()).build()
+                        : Response.status(found.resultStatus()).entity(found.result()).type("application/json")
+                                .build())
                 .orElseGet(() -> ArmErrors.notFound("The operation '" + id + "' was not found."));
     }
 
@@ -808,9 +856,12 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
             case "GET" -> dataPlane.database(account, name).map(database -> ok(databaseBody(scope, database)))
                     .orElseGet(() -> notFound(scope.id(), "sqlDatabases"));
             case "DELETE" -> {
+                if (dataPlane.database(account, name).isEmpty()) {
+                    yield Response.noContent().build();
+                }
                 dataPlane.dropDatabase(account, name);
                 settings.deleteDatabase(account, name);
-                yield Response.noContent().build();
+                yield acceptedDelete(scope.req(), scope.account(), scope.childId("sqlDatabases", name));
             }
             default -> methodNotAllowed();
         };
@@ -839,7 +890,8 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
         withPrevious(sentThroughput, previous.get("throughput"))
                 .ifPresent(throughput -> written.put("throughput", throughput));
         settings.put(key, written);
-        return ok(databaseBody(scope, database));
+        return accepted(scope.req(), scope.account(), scope.childId("sqlDatabases", name),
+                databaseBody(scope, database));
     }
 
     private Map<String, Object> databaseBody(Scope scope, Map<String, Object> database) {
@@ -875,9 +927,12 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
                     .map(container -> ok(containerBody(scope, database, container)))
                     .orElseGet(() -> notFound(scope.id(), "containers"));
             case "DELETE" -> {
+                if (dataPlane.container(account, database, name).isEmpty()) {
+                    yield Response.noContent().build();
+                }
                 dataPlane.dropContainer(account, database, name);
                 settings.delete(ChildSettings.containerKey(account, database, name));
-                yield Response.noContent().build();
+                yield acceptedDelete(scope.req(), scope.account(), containerId(scope, database, name));
             }
             default -> methodNotAllowed();
         };
@@ -930,7 +985,8 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
         withPrevious(sentThroughput, previous.get("throughput"))
                 .ifPresent(throughput -> stored.put("throughput", throughput));
         settings.put(key, stored);
-        return ok(containerBody(scope, database, written.container()));
+        return accepted(scope.req(), scope.account(), containerId(scope, database, name),
+                containerBody(scope, database, written.container()));
     }
 
     private Map<String, Object> containerBody(Scope scope, String database, Map<String, Object> container) {
@@ -1017,7 +1073,8 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
                 updated.put("rid", dataPlaneRecord.get("_rid"));
                 updated.put("throughput", throughput);
                 settings.put(key, updated);
-                yield ok(throughputBody(parentId, parentType, throughput));
+                yield accepted(scope.req(), scope.account(), parentId + "/" + THROUGHPUT + "/" + THROUGHPUT_NAME,
+                        throughputBody(parentId, parentType, throughput));
             }
             default -> methodNotAllowed();
         };
