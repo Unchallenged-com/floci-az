@@ -239,7 +239,9 @@ Cosmos DB's RBAC "doesn't support the notDataActions property".
 A role assignment (`sqlRoleAssignments/{id}`, `properties.roleDefinitionId`, `scope` and `principalId`) gives one to
 a principal or a group at the account (`/` or the account's id), a database (`/dbs/{db}`) or a container
 (`/dbs/{db}/colls/{c}`), relative or prefixed with the account's id; it covers what is under its scope. A PUT or a
-DELETE answers `202`, a DELETE `204` when there was none.
+DELETE answers `202`, a DELETE `204` when there was none. Its scope is not checked against its definition's
+`assignableScopes`: the REST spec says an assignment "may be created" only "at or below" them, but no recording shows
+how Azure refuses one outside them (a `400` or a failed operation, and its message).
 
 With `floci-az.parity-overrides.strict-data-roles` (on from `parity: strict`) and `strict-cosmos-keys`, a request
 with an Entra token is served only when its principal, or a group it belongs to, holds the data action it needs:
