@@ -147,6 +147,9 @@ class CrossSubscriptionIsolationTest {
                 new GlobalKind(new Kind("Service Bus namespace", "Microsoft.ServiceBus/namespaces", "xsub-sbns", "2024-01-01",
                         "{\"location\":\"eastus\",\"sku\":{\"name\":\"Standard\"}}"),
                         409, "Conflict"),
+                new GlobalKind(new Kind("App Configuration store", "Microsoft.AppConfiguration/configurationStores",
+                        "xsub-appconfig", "2024-06-01", "{\"location\":\"eastus\",\"sku\":{\"name\":\"Free\"}}"),
+                        409, "Conflict"),
                 new GlobalKind(new Kind("Event Hubs namespace", "Microsoft.EventHub/namespaces", "xsub-ehns", "2024-01-01",
                         "{\"location\":\"eastus\",\"sku\":{\"name\":\"Standard\"}}"),
                         409, "Conflict"));

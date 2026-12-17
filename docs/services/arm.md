@@ -594,6 +594,7 @@ Concurrent creates of one name from several subscriptions leave exactly one owne
 | `Microsoft.Devices/IotHubs` | `409 Conflict` (see below) |
 | `Microsoft.DocumentDB/databaseAccounts` | `409 Conflict` (see below) |
 | `Microsoft.ServiceBus/namespaces`, `Microsoft.EventHub/namespaces` | `409 Conflict` (see below); the two share `servicebus.windows.net`, so a name either one holds is taken for both |
+| `Microsoft.AppConfiguration/configurationStores` | `409 Conflict` (see below); a soft-deleted store holds its name until it is purged |
 
 `POST /subscriptions/{sub}/providers/Microsoft.Storage/checkNameAvailability`, the
 `Microsoft.KeyVault` equivalent and its `checkMhsmNameAvailability`, and the `Microsoft.Web` one for a site name
@@ -604,7 +605,8 @@ that creates a storage account with such a name is refused with `400 AccountName
 
 The codes come from Microsoft's troubleshooting pages and real error payloads, because the REST specs
 do not model create conflicts. No public source gives the code for Managed HSM, Communication Services,
-Azure AI Search, Azure IoT Hub, Service Bus, Event Hubs or Cosmos DB, so those seven answer with ARM's generic `Conflict`. The status for the PostgreSQL, MySQL and MariaDB
+Azure AI Search, Azure IoT Hub, Service Bus, Event Hubs, Cosmos DB or App Configuration, so those eight answer with
+ARM's generic `Conflict`. The status for the PostgreSQL, MySQL and MariaDB
 servers is not publicly documented either; `409` is the likeliest.
 
 ## Intentional deviations
