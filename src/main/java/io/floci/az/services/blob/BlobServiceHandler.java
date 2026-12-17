@@ -202,7 +202,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
 
         Optional<Response> refusal = accessGate.refusal(request, path,
                 container -> publicAccessLevel(request.accountName(), container),
-                publicAccessAllowed(request.accountName()));
+                publicAccessAllowed(request.accountName()),
+                () -> isHierarchicalNamespaceEnabled(request.accountName()));
         Response response;
         if (request.authContext() != null && !request.authContext().isValid()) {
             response = AuthenticationFailed.xml(request.authContext().failureDetail());
@@ -1629,7 +1630,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * {@code AuthorizationPermissionMismatch}'s.
      */
     private Response copySourceRoleRefusal(AzureRequest request, String authorization, CopySource source) {
-        if (accessGate.copySourceReadable(request, authorization, source.account(), source.container())) {
+        if (accessGate.copySourceReadable(request, authorization, source.account(), source.container(),
+                isHierarchicalNamespaceEnabled(source.account()))) {
             return null;
         }
         return cannotVerifyCopySource(Response.Status.FORBIDDEN.getStatusCode(),
@@ -3573,7 +3575,8 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         }
         return accessGate.refusal(subRequest, path,
                 container -> publicAccessLevel(subRequest.accountName(), container),
-                publicAccessAllowed(subRequest.accountName()));
+                publicAccessAllowed(subRequest.accountName()),
+                () -> isHierarchicalNamespaceEnabled(subRequest.accountName()));
     }
 
     private Response snapshotBlob(AzureRequest request, String containerName, String blobName) {

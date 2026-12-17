@@ -10,6 +10,11 @@ import com.azure.data.tables.models.TableServiceException;
 import com.azure.storage.blob.BlobContainerClient;
 import com.azure.storage.blob.BlobServiceClientBuilder;
 import com.azure.storage.blob.models.BlobStorageException;
+import com.azure.storage.common.StorageSharedKeyCredential;
+import com.azure.storage.file.datalake.DataLakeFileClient;
+import com.azure.storage.file.datalake.DataLakeFileSystemClient;
+import com.azure.storage.file.datalake.DataLakeServiceClientBuilder;
+import com.azure.storage.file.datalake.models.DataLakeStorageException;
 import com.azure.storage.queue.QueueClient;
 import com.azure.storage.queue.QueueClientBuilder;
 import com.azure.storage.queue.models.QueueStorageException;
@@ -20,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import reactor.core.publisher.Mono;
 
+import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -37,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * The Blob, Queue and Tables SDKs, with an Entra credential, against an emulator started with
+ * The Blob, Data Lake, Queue and Tables SDKs, with an Entra credential, against an emulator started with
  * {@code parity-overrides.strict-storage-access} and {@code strict-data-roles}: each operation needs the role
  * Learn's tables name, and a refusal is {@code 403 AuthorizationPermissionMismatch}. Skipped when a token whose
  * principal holds no role lists an account's containers (the switches are off).
@@ -106,11 +112,17 @@ class StorageDataRolesCompatibilityTest {
 
     /** A new storage account; answers its name. */
     private String createAccount() throws Exception {
+        return createAccount(false);
+    }
+
+    /** A new storage account, with a hierarchical namespace or not; answers its name. */
+    private String createAccount(boolean hierarchical) throws Exception {
         String account = "rolesdk" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         send(HttpRequest.newBuilder(URI.create(accountId(account) + "?api-version=2023-05-01"))
                 .header("Authorization", armBearer).header("Content-Type", "application/json")
                 .PUT(HttpRequest.BodyPublishers.ofString(
-                        "{\"location\":\"eastus\",\"kind\":\"StorageV2\",\"sku\":{\"name\":\"Standard_LRS\"}}")));
+                        "{\"location\":\"eastus\",\"kind\":\"StorageV2\",\"sku\":{\"name\":\"Standard_LRS\"},"
+                                + "\"properties\":{\"isHnsEnabled\":" + hierarchical + "}}")));
         return account;
     }
 
@@ -185,6 +197,65 @@ class StorageDataRolesCompatibilityTest {
         BlobStorageException write = assertThrows(BlobStorageException.class,
                 () -> reader.getBlobClient("other.csv").upload(BinaryData.fromString("x")));
         assertEquals(MISMATCH, write.getErrorCode().toString());
+    }
+
+    /** The account's first key, from ARM's listKeys. */
+    private String key(String account) throws Exception {
+        return JSON.readTree(send(HttpRequest.newBuilder(URI.create(accountId(account)
+                        + "/listKeys?api-version=2023-05-01")).header("Authorization", armBearer)
+                .POST(HttpRequest.BodyPublishers.noBody()))).get("keys").get(0).get("value").asText();
+    }
+
+    /** A Data Lake filesystem client on the account's {@code dfs} host, with an Entra credential. */
+    private static DataLakeFileSystemClient fileSystem(String account, String name) {
+        return fileSystem(account, name, new DataLakeServiceClientBuilder().credential(credential()));
+    }
+
+    /** A Data Lake filesystem client on the account's {@code dfs} host, signed with the account's key. */
+    private DataLakeFileSystemClient keyFileSystem(String account, String name) throws Exception {
+        return fileSystem(account, name,
+                new DataLakeServiceClientBuilder().credential(new StorageSharedKeyCredential(account, key(account))));
+    }
+
+    private static DataLakeFileSystemClient fileSystem(String account, String name,
+                                                       DataLakeServiceClientBuilder builder) {
+        return builder.endpoint(endpoint("", "").replaceFirst("/$", ""))
+                .addPolicy((context, next) -> {
+                    context.getHttpRequest().setHeader("Host", account + ".dfs.core.windows.net");
+                    return next.process();
+                })
+                .addPolicy(new EmulatorConfig.ForceHttpPolicy()).buildClient().getFileSystemClient(name);
+    }
+
+    @Test
+    @DisplayName("Data Lake: no role is AuthorizationPermissionMismatch; Reader reads and cannot rename; Contributor renames")
+    void dataLakeRoles() throws Exception {
+        String account = createAccount(true);
+        DataLakeStorageException refused = assertThrows(DataLakeStorageException.class,
+                () -> fileSystem(account, "lake").create());
+        assertEquals(403, refused.getStatusCode());
+        assertEquals(MISMATCH, refused.getErrorCode());
+
+        // Written with the account key: the principal neither owns the paths nor holds a role yet.
+        DataLakeFileSystemClient writer = keyFileSystem(account, "lake");
+        writer.create();
+        DataLakeFileClient file = writer.createDirectory("dir").createFile("data.csv");
+        file.append(BinaryData.fromString("a,b"), 0);
+        file.flush(3, true);
+
+        assign(account, "/blobServices/default/containers/lake", BLOB_READER);
+        DataLakeFileClient read = fileSystem(account, "lake").getFileClient("dir/data.csv");
+        ByteArrayOutputStream content = new ByteArrayOutputStream();
+        read.read(content);
+        assertEquals("a,b", content.toString(StandardCharsets.UTF_8));
+        DataLakeStorageException rename = assertThrows(DataLakeStorageException.class,
+                () -> read.rename(null, "dir/moved.csv"));
+        assertEquals(403, rename.getStatusCode());
+        assertEquals(MISMATCH, rename.getErrorCode());
+
+        assign(account, "/blobServices/default/containers/lake", BLOB_CONTRIBUTOR);
+        fileSystem(account, "lake").getFileClient("dir/data.csv").rename(null, "dir/moved.csv");
+        assertTrue(fileSystem(account, "lake").getFileClient("dir/moved.csv").exists());
     }
 
     @Test
