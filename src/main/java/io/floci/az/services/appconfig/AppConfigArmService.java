@@ -11,10 +11,13 @@ import io.floci.az.core.arm.ArmResourceId;
 import io.floci.az.core.arm.ArmResourceStore;
 import io.floci.az.core.arm.ArmResources;
 import io.floci.az.core.arm.ArmScope;
+import io.floci.az.core.arm.GlobalNameRegistry;
+import io.floci.az.core.arm.GlobalNameSource;
 import io.floci.az.core.arm.StoreIndexSource;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudDefaults;
 import io.floci.az.core.cloud.CloudProfile;
+import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -23,6 +26,9 @@ import org.jboss.logging.Logger;
 
 import java.security.SecureRandom;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -32,6 +38,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * The {@code Microsoft.AppConfiguration} management plane: configuration stores and their access keys.
@@ -39,6 +46,10 @@ import java.util.Optional;
  * <pre>
  *   PUT/GET/PATCH/DELETE .../configurationStores/{store}      GET .../configurationStores (resource group or subscription)
  *   POST                 .../configurationStores/{store}/listKeys | regenerateKey
+ *   GET                  /subscriptions/{sub}/providers/Microsoft.AppConfiguration/deletedConfigurationStores
+ *   GET                  .../locations/{location}/deletedConfigurationStores/{store}
+ *   POST                 .../locations/{location}/deletedConfigurationStores/{store}/purge
+ *   POST                 .../checkNameAvailability, .../locations/{location}/checkNameAvailability
  * </pre>
  *
  * <p>How floci-az departs from Azure:
@@ -46,7 +57,7 @@ import java.util.Optional;
  *   <li>Every write is long-running in Azure. floci-az finishes it before answering, so the body already reads
  *       {@code Succeeded} and no polling header is sent.</li>
  *   <li>A store is the data-plane account of its name lowercase, served at {@code /{store}-appconfig}, which its
- *       {@code endpoint} answers. Deleting a store deletes its key-values at once: there is no soft delete.</li>
+ *       {@code endpoint} answers.</li>
  *   <li>The format of an access key's value is the emulator's: 256 random bits, base64. Its id is 16 hexadecimal
  *       digits, as the REST spec's examples show, and stays when the key is regenerated.</li>
  * </ul>
@@ -54,9 +65,18 @@ import java.util.Optional;
  * <p>The keys are those Learn's "Access Azure App Configuration using access keys" describes: two read-write and two
  * read-only, deleted when local authentication is disabled ({@code listKeys} then answers none) and generated anew when
  * it is enabled again.
+ *
+ * <p>Deleting a Standard or Premium store soft-deletes it, as Learn's "Soft delete in Azure App Configuration" says:
+ * a record in a second store, which {@code ConfigurationStores_ListDeleted}, {@code _GetDeleted} and
+ * {@code _PurgeDeleted} serve, keeps the store and its key-values (moved out of the data plane's reach) until it is
+ * recovered ({@code createMode: Recover}), purged, or its {@code scheduledPurgeDate} passes. "To recreate an App
+ * Configuration store with the same name as a deleted store, you must purge the deleted store first", so a deleted
+ * store holds its name: the records are read on each create rather than claimed in the name registry, so no hold
+ * outlives its record. Free and Developer stores are deleted outright: "Soft delete isn't available in the Free and
+ * Developer tiers."
  */
 @ApplicationScoped
-public class AppConfigArmService implements StoreIndexSource, Resettable {
+public class AppConfigArmService implements StoreIndexSource, GlobalNameSource, Resettable {
 
     private static final Logger LOG = Logger.getLogger(AppConfigArmService.class);
 
@@ -72,19 +92,38 @@ public class AppConfigArmService implements StoreIndexSource, Resettable {
     private static final int DEFAULT_SOFT_DELETE_DAYS = 7;
     private static final long DEFAULT_REVISION_RETENTION_SECONDS = 2592000L;
 
+    /** A deleted store's id type, which {@link #deletedStores} is keyed by. */
+    private static final String DELETED_ID_TYPE =
+            AppConfigArmSurface.NAMESPACE + "/locations/deletedConfigurationStores";
+    /** The {@code type} a deleted store answers with: without the location, as Azure CLI's recording shows. */
+    private static final String DELETED_TYPE = AppConfigArmSurface.NAMESPACE + "/deletedConfigurationStores";
+    private static final String DELETED_STORES = "deletedConfigurationStores";
+    /** Where a deleted store's record keeps the store it replaced, for a recover. Never returned to a client. */
+    private static final String ORIGINAL_STORE = "store";
+    /** The tiers without soft delete. */
+    private static final Set<String> TIERS_WITHOUT_SOFT_DELETE = Set.of("free", "developer");
+    /** How a deleted store's dates read in Azure CLI's recording: whole seconds, {@code +00:00}. */
+    private static final DateTimeFormatter DELETED_DATE =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssxxx").withZone(ZoneOffset.UTC);
+
     private final EmulatorConfig config;
     private final CloudDefaults defaults;
     private final AppConfigHandler dataPlane;
+    private final GlobalNameRegistry names;
     private final ArmResourceStore<Map<String, Object>> stores;
+    private final ArmResourceStore<Map<String, Object>> deletedStores;
     private final SecureRandom random = new SecureRandom();
 
     @Inject
     public AppConfigArmService(EmulatorConfig config, StorageFactory storageFactory, CloudDefaults defaults,
-                               AppConfigHandler dataPlane) {
+                               AppConfigHandler dataPlane, GlobalNameRegistry names) {
         this.config = config;
         this.defaults = defaults;
         this.dataPlane = dataPlane;
+        this.names = names;
         this.stores = ArmResourceStore.create(storageFactory, STORE, TYPE, documentType(),
+                AppConfigArmService::idOf, key -> false);
+        this.deletedStores = ArmResourceStore.create(storageFactory, STORE, DELETED_ID_TYPE, documentType(),
                 AppConfigArmService::idOf, key -> false);
     }
 
@@ -116,6 +155,10 @@ public class AppConfigArmService implements StoreIndexSource, Resettable {
         String path = resource.startsWith("/") ? resource : "/" + resource;
         String method = req.method().toUpperCase(Locale.ROOT);
         List<String> tail = segments(ArmPaths.afterProvider(path, AppConfigArmSurface.NAMESPACE, ""));
+        Optional<Response> subscriptionLevel = subscriptionPath(req, method, tail);
+        if (subscriptionLevel.isPresent()) {
+            return subscriptionLevel.get();
+        }
         if (tail.isEmpty() || !tail.getFirst().equalsIgnoreCase(AppConfigArmSurface.STORES) || tail.size() > 3) {
             return unknownPath(tail);
         }
@@ -149,7 +192,7 @@ public class AppConfigArmService implements StoreIndexSource, Resettable {
             case "PUT" -> putStore(req, id);
             case "GET" -> stores.get(id).map(stored -> ok(storeBody(req, stored.value()))).orElseGet(() -> notFound(id));
             case "PATCH" -> patchStore(req, id);
-            case "DELETE" -> deleteStore(id);
+            case "DELETE" -> deleteStore(req, id);
             default -> methodNotAllowed();
         };
     }
@@ -161,6 +204,17 @@ public class AppConfigArmService implements StoreIndexSource, Resettable {
         Map<String, Object> body = ArmJson.parseBodyStrict(req);
         String location = location(req, body);
         Map<String, Object> sentProperties = ArmJson.cast(body.get("properties"));
+        if (stores.get(id).isEmpty()) {
+            List<ArmResourceStore.Stored<Map<String, Object>>> named = deletedStoresNamed(id.name());
+            Optional<ArmResourceStore.Stored<Map<String, Object>>> own = named.stream()
+                    .filter(deleted -> originalId(deleted.value()).equals(id.canonicalKey())).findFirst();
+            if (own.isPresent() && "recover".equalsIgnoreCase(String.valueOf(sentProperties.get("createMode")))) {
+                return recoverStore(req, id, own.get(), body);
+            }
+            if (!named.isEmpty()) {
+                return ArmErrors.error(409, "Conflict", AppConfigArmSurface.NAME_TAKEN);
+            }
+        }
         ArmResourceStore.Written<Map<String, Object>> written = stores.createOrUpdate(id, existing -> {
             Map<String, Object> store = new LinkedHashMap<>();
             store.put("id", existing.map(AppConfigArmService::idOf).orElse(id.id()));
@@ -218,15 +272,190 @@ public class AppConfigArmService implements StoreIndexSource, Resettable {
                 .orElseGet(() -> notFound(id));
     }
 
-    /** {@code ConfigurationStores_Delete}: {@code 200} once the store and its key-values are gone, {@code 204} for none. */
-    private Response deleteStore(ArmResourceId id) {
+    /**
+     * {@code ConfigurationStores_Delete}: {@code 200} once the store is gone, {@code 204} for none. A Standard or
+     * Premium store is soft-deleted, its key-values set aside; a Free or Developer one goes with its key-values.
+     */
+    private Response deleteStore(AzureRequest req, ArmResourceId id) {
         Optional<ArmResourceStore.Stored<Map<String, Object>>> deleted = stores.delete(id);
         if (deleted.isEmpty()) {
             return Response.noContent().build();
         }
-        dataPlane.dropAccount(dataPlaneAccount(String.valueOf(deleted.get().value().get("name"))));
-        LOG.infov("ARM: deleted App Configuration store {0}", id.id());
+        Map<String, Object> store = deleted.get().value();
+        String account = dataPlaneAccount(String.valueOf(store.get("name")));
+        String tier = String.valueOf(ArmJson.cast(store.get("sku")).get("name")).toLowerCase(Locale.ROOT);
+        if (TIERS_WITHOUT_SOFT_DELETE.contains(tier)) {
+            dataPlane.dropAccount(account);
+            LOG.infov("ARM: deleted App Configuration store {0}", id.id());
+        } else {
+            softDelete(req, deleted.get());
+            dataPlane.setAccountAside(account);
+            LOG.infov("ARM: soft-deleted App Configuration store {0}", id.id());
+        }
         return Response.ok().build();
+    }
+
+    /**
+     * {@code createMode: Recover} of the store's own deleted record: the store comes back as it was deleted, with its
+     * keys and key-values, and only the request's tags, as Azure CLI's recorded {@code az appconfig recover} shows
+     * (its creation date kept, the tags it had replaced by the none the request sends). {@code 201}, as recorded.
+     */
+    private Response recoverStore(AzureRequest req, ArmResourceId id, ArmResourceStore.Stored<Map<String, Object>> own,
+                                  Map<String, Object> body) {
+        Map<String, Object> recovered = new LinkedHashMap<>(ArmJson.cast(own.value().get(ORIGINAL_STORE)));
+        recovered.put("tags", new LinkedHashMap<>(ArmJson.cast(body.get("tags"))));
+        recovered.put("lastModifiedAt", now());
+        Map<String, Object> store = stores.createOrUpdate(id, existing -> recovered).stored().value();
+        deletedStores.delete(own.id());
+        dataPlane.restoreAccount(dataPlaneAccount(String.valueOf(store.get("name"))));
+        LOG.infov("ARM: recovered App Configuration store {0}", id.id());
+        return Response.status(201).entity(storeBody(req, store)).type("application/json").build();
+    }
+
+    // ── Deleted stores ───────────────────────────────────────────────────────
+
+    /**
+     * The paths under the subscription: the deleted stores and the name checks. Empty for any other, which the
+     * resource paths then answer.
+     */
+    private Optional<Response> subscriptionPath(AzureRequest req, String method, List<String> tail) {
+        String sub = req.scope() == null ? null : req.scope().subscriptionId();
+        if (sub == null || tail.isEmpty()) {
+            return Optional.empty();
+        }
+        int size = tail.size();
+        boolean located = size >= 3 && tail.getFirst().equalsIgnoreCase("locations");
+        if (size == 1 && tail.getFirst().equalsIgnoreCase(DELETED_STORES)) {
+            return Optional.of("GET".equals(method) ? listDeletedStores(sub) : methodNotAllowed());
+        }
+        if ((size == 1 || size == 3 && located) && tail.getLast().equalsIgnoreCase("checkNameAvailability")) {
+            return Optional.of("POST".equals(method) ? checkNameAvailability(req) : methodNotAllowed());
+        }
+        if (located && tail.get(2).equalsIgnoreCase(DELETED_STORES)
+                && (size == 4 || size == 5 && tail.getLast().equalsIgnoreCase("purge"))) {
+            ArmResourceId id = deletedStoreId(req, sub, tail.get(1), tail.get(3));
+            if (size == 5) {
+                return Optional.of("POST".equals(method) ? purgeDeletedStore(id) : methodNotAllowed());
+            }
+            return Optional.of("GET".equals(method) ? getDeletedStore(id) : methodNotAllowed());
+        }
+        return Optional.empty();
+    }
+
+    /** Records a store just deleted, with the {@code DeletedConfigurationStoreProperties} the spec and the CLI show. */
+    private void softDelete(AzureRequest req, ArmResourceStore.Stored<Map<String, Object>> deleted) {
+        Map<String, Object> store = deleted.value();
+        Map<String, Object> settings = ArmJson.cast(store.get("properties"));
+        int retentionDays = settings.get("softDeleteRetentionInDays") instanceof Number days
+                ? days.intValue() : DEFAULT_SOFT_DELETE_DAYS;
+        Instant deletedAt = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+        String location = String.valueOf(store.get("location"));
+        String name = String.valueOf(store.get("name"));
+
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("configurationStoreId", idOf(store));
+        properties.put("location", location);
+        properties.put("deletionDate", DELETED_DATE.format(deletedAt));
+        properties.put("scheduledPurgeDate", DELETED_DATE.format(deletedAt.plus(retentionDays, ChronoUnit.DAYS)));
+        properties.put("tags", new LinkedHashMap<>(ArmJson.cast(store.get("tags"))));
+        properties.put("purgeProtectionEnabled", Boolean.TRUE.equals(settings.get("enablePurgeProtection")));
+
+        Map<String, Object> record = new LinkedHashMap<>();
+        record.put("id", deletedStoreId(req, deleted.id().subscriptionId(), location, name).id());
+        record.put("name", name);
+        record.put("type", DELETED_TYPE);
+        record.put("properties", properties);
+        record.put(ORIGINAL_STORE, store);
+        deletedStores.put(record);
+    }
+
+    /** {@code ConfigurationStores_ListDeleted}: one page holds them all, so there is no {@code nextLink}. */
+    private Response listDeletedStores(String sub) {
+        dropExpiredDeletedStores();
+        return ok(Map.of("value", deletedStores.list(new ArmScope(sub, null)).stream()
+                .map(stored -> deletedStoreBody(stored.value())).toList()));
+    }
+
+    /** {@code ConfigurationStores_GetDeleted}. */
+    private Response getDeletedStore(ArmResourceId id) {
+        dropExpiredDeletedStores();
+        return deletedStores.get(id).map(stored -> ok(deletedStoreBody(stored.value())))
+                .orElseGet(() -> deletedStoreNotFound(id));
+    }
+
+    /**
+     * {@code ConfigurationStores_PurgeDeleted}: {@code 200} with no body once the store and its key-values are gone,
+     * as the .NET SDK's and Azure CLI's recordings show. Learn says a store with purge protection "can't be purged
+     * during the retention period", but no public source gives the refusal's code: ARM's generic {@code Conflict}
+     * stands in, as for Key Vault.
+     */
+    private Response purgeDeletedStore(ArmResourceId id) {
+        dropExpiredDeletedStores();
+        Optional<ArmResourceStore.Stored<Map<String, Object>>> found = deletedStores.get(id);
+        if (found.isEmpty()) {
+            return deletedStoreNotFound(id);
+        }
+        if (Boolean.TRUE.equals(ArmJson.cast(found.get().value().get("properties")).get("purgeProtectionEnabled"))) {
+            return ArmErrors.error(409, "Conflict", "The configuration store '" + id.name()
+                    + "' has purge protection enabled: it cannot be purged during its retention period.");
+        }
+        deletedStores.delete(id);
+        dataPlane.dropSetAsideAccount(dataPlaneAccount(String.valueOf(found.get().value().get("name"))));
+        LOG.infov("ARM: purged deleted App Configuration store {0}", id.name());
+        return Response.ok().build();
+    }
+
+    /**
+     * {@code Operations_CheckNameAvailability} and {@code Operations_RegionalCheckNameAvailability}: taken while a
+     * store or a deleted store holds the name, in the words of the spec's examples and of PowerShell's recording.
+     */
+    private Response checkNameAvailability(AzureRequest req) {
+        String name = ArmJson.string(ArmJson.parseBodyLenient(req), "name", "");
+        boolean taken = names.owner(cloud(req), CloudSuffix.APPCONFIG, name).isPresent()
+                || !deletedStoresNamed(name).isEmpty();
+        Map<String, Object> answer = new LinkedHashMap<>();
+        answer.put("nameAvailable", !taken);
+        answer.put("message", taken ? AppConfigArmSurface.NAME_TAKEN : "The specified name is available.");
+        answer.put("reason", taken ? "AlreadyExists" : null);
+        return ok(answer);
+    }
+
+    /** The deleted stores of this name in every subscription: the name is global, as a live store's is. */
+    private List<ArmResourceStore.Stored<Map<String, Object>>> deletedStoresNamed(String name) {
+        dropExpiredDeletedStores();
+        return deletedStores.all().stream().filter(stored -> name.equalsIgnoreCase(stored.id().name())).toList();
+    }
+
+    /** Records past their purge date go, with their key-values, the next time anything reads the deleted stores. */
+    private void dropExpiredDeletedStores() {
+        Instant now = Instant.now();
+        for (ArmResourceStore.Stored<Map<String, Object>> expired : deletedStores.deleteIf(record ->
+                OffsetDateTime.parse(String.valueOf(ArmJson.cast(record.get("properties")).get("scheduledPurgeDate")))
+                        .toInstant().isBefore(now))) {
+            dataPlane.dropSetAsideAccount(dataPlaneAccount(String.valueOf(expired.value().get("name"))));
+        }
+    }
+
+    private static String originalId(Map<String, Object> record) {
+        String id = String.valueOf(ArmJson.cast(record.get("properties")).get("configurationStoreId"));
+        return ArmResourceId.parse(id).map(ArmResourceId::canonicalKey).orElse(id);
+    }
+
+    private ArmResourceId deletedStoreId(AzureRequest req, String sub, String location, String name) {
+        return ArmResourceId.parse("/subscriptions/" + sub + "/providers/" + AppConfigArmSurface.NAMESPACE
+                + "/locations/" + CloudCatalog.normalizeLocation(cloud(req), location) + "/" + DELETED_STORES + "/"
+                + name).orElseThrow();
+    }
+
+    private static Map<String, Object> deletedStoreBody(Map<String, Object> record) {
+        Map<String, Object> body = new LinkedHashMap<>(record);
+        body.remove(ORIGINAL_STORE);
+        return body;
+    }
+
+    /** A deleted store that is not there, as the .NET SDK's recording answers one just purged. */
+    private static Response deletedStoreNotFound(ArmResourceId id) {
+        return ArmErrors.error(404, "EntityNotFound", "The resource with id '" + id.name() + "' was not found.");
     }
 
     private Response listStores(AzureRequest req) {
@@ -397,8 +626,23 @@ public class AppConfigArmService implements StoreIndexSource, Resettable {
     }
 
     @Override
+    public List<Claim> globalNames() {
+        return stores.all().stream()
+                .map(stored -> new Claim(CloudSuffix.APPCONFIG, String.valueOf(stored.value().get("name")),
+                        stored.id()))
+                .toList();
+    }
+
+    @Override
+    public boolean holds(CloudSuffix suffix, String name, ArmResourceId owner) {
+        return suffix == CloudSuffix.APPCONFIG && stores.get(owner)
+                .filter(stored -> name.equalsIgnoreCase(String.valueOf(stored.value().get("name")))).isPresent();
+    }
+
+    @Override
     public void clear() {
         stores.clear();
+        deletedStores.clear();
     }
 
     // ── Request reading ──────────────────────────────────────────────────────

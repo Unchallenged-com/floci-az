@@ -74,6 +74,8 @@ public class AppConfigHandler implements AzureServiceHandler, Resettable {
     private static final String TOKEN = "_token";
 
     private final StorageBackend<String, StoredObject> store;
+    /** The key-values, revisions and snapshots of soft-deleted stores, out of the data plane's reach. */
+    private final StorageBackend<String, StoredObject> setAside;
     private final SyncTokens syncTokens;
 
     private final EmulatorConfig config;
@@ -85,6 +87,7 @@ public class AppConfigHandler implements AzureServiceHandler, Resettable {
                             AppConfigArmService arm) {
         this.config = config;
         this.store = factory.create("appconfig");
+        this.setAside = factory.create("appconfig-deleted");
         this.syncTokens = syncTokens;
         this.arm = arm;
     }
@@ -198,8 +201,41 @@ public class AppConfigHandler implements AzureServiceHandler, Resettable {
 
     /** Deletes every key-value, revision and snapshot of {@code account}: its store was deleted. */
     public void dropAccount(String account) {
+        drop(store, account);
+    }
+
+    /** Moves every key-value, revision and snapshot of {@code account} aside: its store was soft-deleted. */
+    public void setAccountAside(String account) {
+        drop(setAside, account);
+        move(store, setAside, account);
+    }
+
+    /**
+     * Brings back what {@link #setAccountAside} moved, in place of anything written to the account since: its store
+     * was recovered.
+     */
+    public void restoreAccount(String account) {
+        drop(store, account);
+        move(setAside, store, account);
+    }
+
+    /** Deletes what {@link #setAccountAside} moved: the soft-deleted store was purged. */
+    public void dropSetAsideAccount(String account) {
+        drop(setAside, account);
+    }
+
+    private static void drop(StorageBackend<String, StoredObject> backend, String account) {
         String prefix = account + "/";
-        store.scan(key -> key.startsWith(prefix)).forEach(object -> store.delete(object.key()));
+        backend.scan(key -> key.startsWith(prefix)).forEach(object -> backend.delete(object.key()));
+    }
+
+    private static void move(StorageBackend<String, StoredObject> from, StorageBackend<String, StoredObject> to,
+                             String account) {
+        String prefix = account + "/";
+        for (StoredObject object : from.scan(key -> key.startsWith(prefix))) {
+            to.put(object.key(), object);
+            from.delete(object.key());
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -952,6 +988,7 @@ public class AppConfigHandler implements AzureServiceHandler, Resettable {
 
     public void clear() {
         store.clear();
+        setAside.clear();
         syncTokens.clear();
     }
 

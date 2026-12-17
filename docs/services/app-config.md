@@ -56,17 +56,48 @@ in the emulator.
 | List the access keys | `configurationStores/{store}/listKeys` |
 | Regenerate an access key (`{"id": "<key id>"}`) | `configurationStores/{store}/regenerateKey` |
 
+| Operation | Path under `/subscriptions/{sub}/providers/Microsoft.AppConfiguration` |
+|---|---|
+| List the deleted stores | `deletedConfigurationStores` |
+| Get a deleted store | `locations/{location}/deletedConfigurationStores/{store}` |
+| Purge a deleted store (`POST`) | `locations/{location}/deletedConfigurationStores/{store}/purge` |
+| Check a store name (`POST`) | `checkNameAvailability`, `locations/{location}/checkNameAvailability` |
+
 A store is the data-plane account of its name lowercase: its `endpoint` is `http://localhost:4577/{store}-appconfig`
 as the caller reached floci-az, and its key-values are that account's. A store has two read-write keys (`Primary`,
 `Secondary`) and two read-only keys (`Primary Read Only`, `Secondary Read Only`), each with its connection string
 (`Endpoint=...;Id=...;Secret=...`). `regenerateKey` gives the key a new value and keeps its id. As in Azure,
 `disableLocalAuth: true` deletes the keys (`listKeys` answers none), and setting it back to `false` makes four new ones.
 
+Deleting a Standard or Premium store soft-deletes it, as
+[Soft delete in Azure App Configuration](https://learn.microsoft.com/azure/azure-app-configuration/concept-soft-delete)
+describes; Free and Developer stores, which have no soft delete, are deleted with their key-values at once.
+
+- A deleted store is listed and read under `deletedConfigurationStores`, with its original store's id, location and
+  tags, `deletionDate`, `scheduledPurgeDate` (the deletion plus `softDeleteRetentionInDays`, 7 by default) and
+  `purgeProtectionEnabled`. Its key-values are out of the data plane's reach meanwhile.
+- `PUT` with `properties.createMode: Recover` on the store's own id brings it back with its settings, creation date,
+  access keys and key-values; its tags are the request's. The answer is `201`.
+- `purge` deletes the deleted store and its key-values (`200`, no body). A store with purge protection cannot be
+  purged.
+- A deleted store past its `scheduledPurgeDate` is purged the next time the deleted stores are read.
+
+A store name is global, as in Azure (`{name}.azconfig.io`): a create of a name another store holds, in any
+subscription or resource group and in any case, is refused with `409 Conflict`, "The specified name is already in
+use.", and so is a create of a name a deleted store holds until it is purged, its own id included unless the create
+recovers it. `checkNameAvailability` reports either as `nameAvailable: false`, reason `AlreadyExists`.
+
 How it departs from Azure:
 
-- Every write finishes before the response: the body already reads `Succeeded` and no polling header is sent.
-- Deleting a store deletes it and its key-values at once: there is no soft delete, so no deleted store to recover
-  or purge.
+- Every write finishes before the response: the body already reads `Succeeded` and no polling header is sent. A
+  delete answers `200` rather than `202` with an operation to poll.
+- No public source gives Azure's code for a taken name, for a purge refused by purge protection, or for a create over
+  a deleted store's name: the first and the last answer as above, the purge `409 Conflict`. Nor does one say what a
+  `createMode: Recover` with no deleted store to recover answers: it creates the store.
+- A store keeps the id casing of the request that created it, and a deleted store's id that of its name; Azure's
+  recordings show both lowercase.
+- The retention period and purge protection can be changed after creation; Learn says neither can (purge protection
+  can't be disabled once enabled), but no public source gives the refusal.
 - A key's value is 256 random bits, base64; Azure does not document the format. A `regenerateKey` naming an id the
   store does not have is `400 BadRequest`, in the emulator's words.
 - Replicas, private endpoints, snapshots and key-values through ARM are not served.
