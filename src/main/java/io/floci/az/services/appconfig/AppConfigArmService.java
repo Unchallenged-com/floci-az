@@ -24,6 +24,8 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -50,12 +52,14 @@ import java.util.Set;
  *   GET                  .../locations/{location}/deletedConfigurationStores/{store}
  *   POST                 .../locations/{location}/deletedConfigurationStores/{store}/purge
  *   POST                 .../checkNameAvailability, .../locations/{location}/checkNameAvailability
+ *   GET                  .../locations/{location}/operationsStatus/{id} | operationResults/{id} (a delete's)
  * </pre>
  *
  * <p>How floci-az departs from Azure:
  * <ul>
  *   <li>Every write is long-running in Azure. floci-az finishes it before answering, so the body already reads
- *       {@code Succeeded} and no polling header is sent.</li>
+ *       {@code Succeeded} and no polling header is sent, except for a delete, which answers as Azure does:
+ *       {@code 202} with an operation to poll, which has already succeeded.</li>
  *   <li>A store is the data-plane account of its name lowercase, served at {@code /{store}-appconfig}, which its
  *       {@code endpoint} answers.</li>
  *   <li>The format of an access key's value is the emulator's: 256 random bits, base64. Its id is 16 hexadecimal
@@ -106,6 +110,19 @@ public class AppConfigArmService implements StoreIndexSource, GlobalNameSource, 
     private static final DateTimeFormatter DELETED_DATE =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssxxx").withZone(ZoneOffset.UTC);
 
+    private static final String OPERATIONS_STATUS = "operationsStatus";
+    private static final String OPERATION_RESULTS = "operationResults";
+    /**
+     * What an operation's URL token starts with: the resource type, base64url, then a dot, as every token in Azure
+     * CLI's and PowerShell's recordings does ({@code Y29uZmlndXJhdGlvblN0b3Jlcw.}). The status names the operation
+     * by what follows the dot.
+     */
+    private static final String OPERATION_PREFIX = Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(AppConfigArmSurface.STORES.getBytes(StandardCharsets.UTF_8)) + ".";
+    private static final int OPERATION_BYTES = 32;
+    /** Deletes kept for polling; older ones are answered 404, as an operation that was never handed out is. */
+    private static final int MAX_TRACKED_OPERATIONS = 1000;
+
     private final EmulatorConfig config;
     private final CloudDefaults defaults;
     private final AppConfigHandler dataPlane;
@@ -113,6 +130,12 @@ public class AppConfigArmService implements StoreIndexSource, GlobalNameSource, 
     private final ArmResourceStore<Map<String, Object>> stores;
     private final ArmResourceStore<Map<String, Object>> deletedStores;
     private final SecureRandom random = new SecureRandom();
+    /** The deletes handed out for polling, by their URL token, each done before its {@code 202}. */
+    private final Map<String, CompletedOperation> operations = new LinkedHashMap<>();
+
+    /** A delete that has finished, under the subscription and location its URLs name. */
+    private record CompletedOperation(String subscriptionId, String location) {
+    }
 
     @Inject
     public AppConfigArmService(EmulatorConfig config, StorageFactory storageFactory, CloudDefaults defaults,
@@ -276,8 +299,8 @@ public class AppConfigArmService implements StoreIndexSource, GlobalNameSource, 
     }
 
     /**
-     * {@code ConfigurationStores_Delete}: {@code 200} once the store is gone, {@code 204} for none. A Standard or
-     * Premium store is soft-deleted, its key-values set aside; a Free or Developer one goes with its key-values.
+     * {@code ConfigurationStores_Delete}: {@code 202} with an operation to poll, {@code 204} for no store. A Standard
+     * or Premium store is soft-deleted, its key-values set aside; a Free or Developer one goes with its key-values.
      */
     private Response deleteStore(AzureRequest req, ArmResourceId id) {
         Optional<ArmResourceStore.Stored<Map<String, Object>>> deleted = stores.delete(id);
@@ -295,7 +318,66 @@ public class AppConfigArmService implements StoreIndexSource, GlobalNameSource, 
             dataPlane.setAccountAside(account);
             LOG.infov("ARM: soft-deleted App Configuration store {0}", id.id());
         }
-        return Response.ok().build();
+        return acceptedDelete(req, id.subscriptionId(), String.valueOf(store.get("location")));
+    }
+
+    /**
+     * The {@code 202} Azure answers a store delete with, in Azure CLI's (2026, 2025-08-01-preview) and PowerShell's
+     * (2026, 2024-06-01) recordings: no body, {@code Azure-AsyncOperation} under
+     * {@code locations/{location}/operationsStatus/} and {@code Location} under {@code .../operationResults/}, both
+     * with the request's api-version. The later recording sends no {@code Retry-After}, so none is sent. The URLs are
+     * built from the caller's own scheme and host: a client that reached us over TLS refuses to send credentials to a
+     * downgraded http:// poll URL.
+     */
+    private Response acceptedDelete(AzureRequest req, String sub, String location) {
+        byte[] bytes = new byte[OPERATION_BYTES];
+        random.nextBytes(bytes);
+        String token = OPERATION_PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+        String normalizedLocation = CloudCatalog.normalizeLocation(cloud(req), location);
+        operations.put(token, new CompletedOperation(sub, normalizedLocation));
+        if (operations.size() > MAX_TRACKED_OPERATIONS) {
+            operations.remove(operations.keySet().iterator().next());
+        }
+        return Response.status(202)
+                .header("Azure-AsyncOperation", operationUrl(req, sub, normalizedLocation, OPERATIONS_STATUS, token))
+                .header("Location", operationUrl(req, sub, normalizedLocation, OPERATION_RESULTS, token))
+                .build();
+    }
+
+    /**
+     * A delete's status or result, as the recordings answer a finished one: the status {@code Succeeded} with the
+     * operation's id and name and a null {@code error}, the same {@code Azure-AsyncOperation} header again; the result
+     * {@code 200} with no body. A token no delete handed out under this subscription and location is not found, an
+     * emulator choice: Azure's answer to one is not recorded.
+     */
+    private Response operation(AzureRequest req, String sub, String location, String token, boolean status) {
+        CompletedOperation done = operations.get(token);
+        String normalizedLocation = CloudCatalog.normalizeLocation(cloud(req), location);
+        if (done == null || !done.subscriptionId().equalsIgnoreCase(sub)
+                || !done.location().equalsIgnoreCase(normalizedLocation)) {
+            return ArmErrors.notFound("The operation '" + token + "' was not found.");
+        }
+        if (!status) {
+            return Response.ok().build();
+        }
+        String name = token.substring(OPERATION_PREFIX.length());
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("id", "/subscriptions/" + sub + "/providers/" + AppConfigArmSurface.NAMESPACE + "/locations/"
+                + normalizedLocation + "/" + OPERATIONS_STATUS + "/" + name);
+        body.put("name", name);
+        body.put("status", "Succeeded");
+        body.put("error", null);
+        return Response.ok(body).type("application/json")
+                .header("Azure-AsyncOperation", operationUrl(req, sub, normalizedLocation, OPERATIONS_STATUS, token))
+                .build();
+    }
+
+    private String operationUrl(AzureRequest req, String sub, String location, String kind, String token) {
+        String apiVersion = req.queryParams() == null ? null : req.queryParams().get("api-version");
+        String query = apiVersion == null || apiVersion.isBlank()
+                ? "" : "?api-version=" + URLEncoder.encode(apiVersion, StandardCharsets.UTF_8);
+        return RequestUrls.resolveBaseUrl(req, config) + "/subscriptions/" + sub + "/providers/"
+                + AppConfigArmSurface.NAMESPACE + "/locations/" + location + "/" + kind + "/" + token + query;
     }
 
     /**
@@ -335,6 +417,12 @@ public class AppConfigArmService implements StoreIndexSource, GlobalNameSource, 
         }
         if ((size == 1 || size == 3 && located) && tail.getLast().equalsIgnoreCase("checkNameAvailability")) {
             return Optional.of("POST".equals(method) ? checkNameAvailability(req) : methodNotAllowed());
+        }
+        if (located && size == 4 && (tail.get(2).equalsIgnoreCase(OPERATIONS_STATUS)
+                || tail.get(2).equalsIgnoreCase(OPERATION_RESULTS))) {
+            boolean status = tail.get(2).equalsIgnoreCase(OPERATIONS_STATUS);
+            return Optional.of("GET".equals(method)
+                    ? operation(req, sub, tail.get(1), tail.get(3), status) : methodNotAllowed());
         }
         if (located && tail.get(2).equalsIgnoreCase(DELETED_STORES)
                 && (size == 4 || size == 5 && tail.getLast().equalsIgnoreCase("purge"))) {
@@ -658,6 +746,7 @@ public class AppConfigArmService implements StoreIndexSource, GlobalNameSource, 
     public void clear() {
         stores.clear();
         deletedStores.clear();
+        operations.clear();
     }
 
     // ── Request reading ──────────────────────────────────────────────────────

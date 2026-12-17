@@ -92,7 +92,7 @@ class AppConfigDeletedStoresTest {
     void deletingAStandardStoreKeepsItAsADeletedStoreForItsRetentionPeriod() {
         put(store("SoftDeleted"), createBody("Standard", 1, false)).then().statusCode(201);
 
-        given().delete(store("SoftDeleted") + API).then().statusCode(200);
+        given().delete(store("SoftDeleted") + API).then().statusCode(202);
 
         given().get(store("SoftDeleted") + API).then().statusCode(404);
         Response deleted = given().get(deleted("SoftDeleted") + API);
@@ -119,7 +119,7 @@ class AppConfigDeletedStoresTest {
     @Test
     void aDeletedStoreIsNotFoundAtAnotherLocationOrAfterItIsPurged() {
         put(store("purged-store"), createBody("Standard", 1, false)).then().statusCode(201);
-        given().delete(store("purged-store") + API).then().statusCode(200);
+        given().delete(store("purged-store") + API).then().statusCode(202);
 
         given().get(deleted(SUB, "westus", "purged-store") + API).then().statusCode(404)
                 .body("error.code", equalTo("EntityNotFound"));
@@ -142,7 +142,7 @@ class AppConfigDeletedStoresTest {
             put(store(name), createBody(sku, 1, false)).then().statusCode(201);
             setKeyValue(name, "k", "v");
 
-            given().delete(store(name) + API).then().statusCode(200);
+            given().delete(store(name) + API).then().statusCode(202);
 
             given().get(deleted(name) + API).then().statusCode(404);
             put(store(OTHER_SUB, "rg", name), createBody(sku, 1, false)).then().statusCode(201);
@@ -160,7 +160,7 @@ class AppConfigDeletedStoresTest {
                 .extract().jsonPath().getList("value");
         setKeyValue("recovered", "color", "blue");
 
-        given().delete(store("Recovered") + API).then().statusCode(200);
+        given().delete(store("Recovered") + API).then().statusCode(202);
         given().get("/recovered-appconfig/kv/color" + DATA_API).then().statusCode(404);
 
         put(store("Recovered"), RECOVER_BODY).then().statusCode(201)
@@ -184,7 +184,7 @@ class AppConfigDeletedStoresTest {
     void aDeletedStoresNameCannotBeTakenUntilItIsPurged() {
         put(store("held-name"), createBody("Standard", 1, false)).then().statusCode(201);
         setKeyValue("held-name", "k", "old");
-        given().delete(store("held-name") + API).then().statusCode(200);
+        given().delete(store("held-name") + API).then().statusCode(202);
 
         put(store("held-name"), createBody("Standard", 1, false)).then().statusCode(409)
                 .body("error.code", equalTo("Conflict"))
@@ -202,7 +202,7 @@ class AppConfigDeletedStoresTest {
     @Test
     void purgeProtectionRefusesThePurge() {
         put(store("protected-store"), createBody("Standard", 1, true)).then().statusCode(201);
-        given().delete(store("protected-store") + API).then().statusCode(200);
+        given().delete(store("protected-store") + API).then().statusCode(202);
 
         given().get(deleted("protected-store") + API).then().statusCode(200)
                 .body("properties.purgeProtectionEnabled", equalTo(true));
@@ -237,7 +237,7 @@ class AppConfigDeletedStoresTest {
                 .body("reason", equalTo("AlreadyExists"))
                 .body("message", equalTo("The specified name is already in use."));
 
-        given().delete(store("checked-name") + API).then().statusCode(200);
+        given().delete(store("checked-name") + API).then().statusCode(202);
         checkName(OTHER_SUB, "checked-name").then().statusCode(200).body("nameAvailable", equalTo(false));
         given().contentType("application/json")
                 .body("{\"name\": \"checked-name\", \"type\": \"Microsoft.AppConfiguration/configurationStores\"}")

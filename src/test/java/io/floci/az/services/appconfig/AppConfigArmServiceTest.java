@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
@@ -14,12 +15,14 @@ import java.util.Map;
 import java.util.Set;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.emptyOrNullString;
 import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -172,13 +175,50 @@ class AppConfigArmServiceTest {
         }
     }
 
+    /** The path and query of a polling URL, which names the emulator's own host. */
+    private static String pathOf(String url) {
+        URI uri = URI.create(url);
+        return uri.getRawPath() + "?" + uri.getRawQuery();
+    }
+
+    @Test
+    void deletingAStoreIsALongRunningOperationThatHasAlreadySucceeded() {
+        put(store("lro-store"), STORE_BODY).then().statusCode(201);
+
+        Response accepted = given().delete(store("lro-store") + API);
+        accepted.then().statusCode(202)
+                .body(emptyOrNullString())
+                .header("Retry-After", nullValue());
+        String status = accepted.header("Azure-AsyncOperation");
+        String result = accepted.header("Location");
+        String operations = "/subscriptions/" + SUB + "/providers/Microsoft.AppConfiguration/locations/eastus/";
+        assertTrue(pathOf(status).matches(java.util.regex.Pattern.quote(operations + "operationsStatus/")
+                + "Y29uZmlndXJhdGlvblN0b3Jlcw\\.[A-Za-z0-9_-]{43}\\?api-version=2025-08-01-preview"), status);
+        String token = pathOf(status).substring(pathOf(status).lastIndexOf('/') + 1, pathOf(status).indexOf('?'));
+        assertEquals(operations + "operationResults/" + token + API, pathOf(result));
+
+        String operation = token.substring(token.indexOf('.') + 1);
+        given().get(pathOf(status)).then().statusCode(200)
+                .header("Azure-AsyncOperation", equalTo(status))
+                .body("id", equalTo(operations + "operationsStatus/" + operation))
+                .body("name", equalTo(operation))
+                .body("status", equalTo("Succeeded"))
+                .body("error", nullValue());
+        given().get(pathOf(result)).then().statusCode(200).body(emptyOrNullString());
+        given().get(store("lro-store") + API).then().statusCode(404);
+
+        given().get(operations + "operationsStatus/Y29uZmlndXJhdGlvblN0b3Jlcw.unknown" + API).then().statusCode(404);
+        given().get("/subscriptions/22640000-0000-4000-8000-000000000009/providers/Microsoft.AppConfiguration/"
+                + "locations/eastus/operationsStatus/" + token + API).then().statusCode(404);
+    }
+
     @Test
     void deletingAStoreRemovesItsKeyValues() {
         put(store("gone-store"), STORE_BODY).then().statusCode(201);
         given().contentType("application/json").body("{\"value\":\"v\"}")
                 .put("/gone-store-appconfig/kv/k?api-version=2024-09-01").then().statusCode(200);
 
-        given().delete(store("gone-store") + API).then().statusCode(200);
+        given().delete(store("gone-store") + API).then().statusCode(202);
         given().get(store("gone-store") + API).then().statusCode(404);
         given().delete(store("gone-store") + API).then().statusCode(204);
         given().get("/gone-store-appconfig/kv/k?api-version=2024-09-01").then().statusCode(404);
