@@ -62,6 +62,7 @@ in the emulator.
 | Get a deleted store | `locations/{location}/deletedConfigurationStores/{store}` |
 | Purge a deleted store (`POST`) | `locations/{location}/deletedConfigurationStores/{store}/purge` |
 | Check a store name (`POST`) | `checkNameAvailability`, `locations/{location}/checkNameAvailability` |
+| Poll a store delete | `locations/{location}/operationsStatus/{id}`, `locations/{location}/operationResults/{id}` |
 
 A store is the data-plane account of its name lowercase: its `endpoint` is `http://localhost:4577/{store}-appconfig`
 as the caller reached floci-az, and its key-values are that account's. A store has two read-write keys (`Primary`,
@@ -94,7 +95,9 @@ recovers it. `checkNameAvailability` reports either as `nameAvailable: false`, r
 How it departs from Azure:
 
 - Every write finishes before the response: the body already reads `Succeeded` and no polling header is sent. A
-  delete answers `200` rather than `202` with an operation to poll.
+  delete answers as Azure does, `202` with an operation to poll (`Azure-AsyncOperation` under
+  `locations/{location}/operationsStatus/`, `Location` under `.../operationResults/`), but the operation has already
+  succeeded: its status reads `Succeeded`, its result answers `200` with no body.
 - No public source gives Azure's code for a taken name, for a purge refused by purge protection, or for a create over
   a deleted store's name: the first and the last answer as above, the purge `409 Conflict`. Nor does one say what a
   `createMode: Recover` with no deleted store to recover answers: it creates the store.
