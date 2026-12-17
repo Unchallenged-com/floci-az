@@ -9,8 +9,11 @@ import org.junit.jupiter.api.Test;
 import static io.floci.az.testing.StorageSigning.ACCOUNT;
 import static io.floci.az.testing.StorageSigning.tokenFor;
 import static io.restassured.RestAssured.given;
+import static io.floci.az.testing.StorageSigning.accountSas;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.startsWith;
 
 /**
  * {@code parity-overrides.strict-storage-access} on the Data Lake host. Probed against public
@@ -110,5 +113,24 @@ class BlobStrictAnonymousDataLakeTest {
                 .then().statusCode(401);
         given().header("Host", DFS_HOST).get("/" + CONTAINER_LEVEL + "/?action=getAccessControl")
                 .then().statusCode(401);
+    }
+
+    /**
+     * A refusal on the Data Lake host keeps the message of its code: Learn's Data Lake operation pages list each code
+     * with the message of Learn's "Common REST API error codes", in the {@code error.message} of the JSON body.
+     */
+    @Test
+    void aRefusalOnTheDataLakeHostCarriesTheMessageOfItsCode() {
+        given().header("Host", DFS_HOST).get("/" + BLOB_LEVEL + "?resource=filesystem&recursive=false")
+                .then().statusCode(401)
+                .body("error.code", equalTo("NoAuthenticationInformation"))
+                .body("error.message", startsWith("Server failed to authenticate the request. Please refer to the "
+                        + "information in the www-authenticate header."));
+        given().header("Host", DFS_HOST).queryParams(accountSas("b", "sco", "r").query())
+                .put("/" + CONTAINER_LEVEL + "/new-dir?resource=directory")
+                .then().statusCode(403)
+                .body("error.code", equalTo("AuthorizationPermissionMismatch"))
+                .body("error.message", startsWith(
+                        "This request is not authorized to perform this operation using this permission."));
     }
 }

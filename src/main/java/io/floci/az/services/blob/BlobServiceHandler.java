@@ -531,6 +531,10 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return parts[0] + "/" + blob;
     }
 
+    /**
+     * An error the Blob code answered as XML, in the Data Lake's JSON envelope. The message stays the error's own:
+     * Learn's Data Lake operation pages give each code the message the other services give it.
+     */
     private static Response normalizeDataLakeErrorResponse(Response response) {
         if (response.getMediaType() != null
                 && response.getMediaType().isCompatible(MediaType.APPLICATION_JSON_TYPE)) {
@@ -540,13 +544,19 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         if (code == null || code.isBlank()) {
             code = response.getStatus() == 404 ? "PathNotFound" : "OperationFailed";
         }
+        String message = response.getEntity() instanceof String xml
+                ? XmlParser.extractFirst(xml, "Message", null) : null;
+        if (message == null) {
+            message = "PathNotFound".equals(code)
+                    ? "The specified path does not exist." : "The requested Data Lake operation failed.";
+        }
         return Response.fromResponse(response)
                 .type(MediaType.APPLICATION_JSON_TYPE)
                 .header("x-ms-error-code", null)
                 .header("x-ms-error-code", code)
                 .entity(Map.of("error", Map.of(
                         "code", code,
-                        "message", "The requested Data Lake operation failed.")))
+                        "message", message)))
                 .build();
     }
 
