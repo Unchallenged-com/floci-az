@@ -122,8 +122,8 @@ created before API version 2026-02-01. A vault created with API version 2026-02-
 without the setting gets `enableRbacAuthorization: true`, as that page and the specification's default from that
 version say; an older version leaves it out. A re-PUT without the setting keeps the vault's value, whatever its API
 version ("Existing vaults keep their current access control model unless you explicitly change
-enableRbacAuthorization"), and a `createMode: recover` restores the deleted vault's. A Managed HSM, whose
-local RBAC is its own role system, is not checked.
+enableRbacAuthorization"), and a `createMode: recover` restores the deleted vault's. A Managed HSM is not checked
+(see the gaps below).
 
 **Azure RBAC.** The caller is the token's `oid`, with the groups it belongs to, transitively; the role assignments at
 the secret, key or certificate (`{vault id}/secrets/{name}`), the vault or any scope above it count, with each role's
@@ -187,6 +187,18 @@ Emulator choices and gaps, with no source to settle them:
   "created with the default value of false", Learn that it is null; floci-az leaves it out, and both read as access
   policies.
 - Group membership is read from the directory at each request; an assignment or an access policy applies at once.
+- **Managed HSM local RBAC** is not served or checked: every token `strict-tokens` accepts may run any key operation.
+  Serving it takes the data-plane role definition and role assignment API
+  (`/{scope}/providers/Microsoft.Authorization/roleDefinitions` and `.../roleAssignments`, scopes `/`, `/keys` and
+  `/keys/{name}`, in the `Administration` specification), the HSM's `initialAdminObjectIds` as its first
+  administrators, and the check of each operation against the data action the specification's `DataAction`
+  descriptions give it. What no source settles yet: the built-in roles' data actions, where Learn's "Managed HSM local
+  RBAC built-in roles" table differs from the definitions the service listed in recorded answers (Get Random Bytes'
+  `rng/action` and `keys/export/action` are in no role of the table; the table gives Crypto Auditor
+  `keys/deletedKeys/delete`, which its description, "read (but not use) key attributes", does not); the data action of
+  Get and Set Key Rotation Policy and of Rotate Key (`keys/rotate/action` is in Learn's table, not in the
+  specification); and the refusal, recorded only as `AccessDenied`, "Not authorized to access {data action} on
+  {scope}", without its status or body.
 
 ## Management plane
 
