@@ -129,8 +129,12 @@ class CosmosLongRunningWritesCompatibilityTest {
 
         client.getSqlResources().deleteSqlContainer(RG, name, "shop", "orders");
         client.getSqlResources().deleteSqlDatabase(RG, name, "shop");
-        assertEquals(404, assertThrows(ManagementException.class,
-                () -> client.getSqlResources().getSqlDatabase(RG, name, "shop")).getResponse().getStatusCode());
+        ManagementException noDatabase = assertThrows(ManagementException.class,
+                () -> client.getSqlResources().getSqlDatabase(RG, name, "shop"));
+        assertEquals(404, noDatabase.getResponse().getStatusCode());
+        assertEquals("NotFound", noDatabase.getValue().getCode());
+        assertTrue(noDatabase.getValue().getMessage().endsWith(", Request URI: /dbs/shop, RequestStats: , SDK: "
+                + "Microsoft.Azure.Documents.Common/2.14.0"), noDatabase.getValue().getMessage());
         client.getDatabaseAccounts().delete(RG, name);
         assertEquals(404, assertThrows(ManagementException.class,
                 () -> client.getDatabaseAccounts().getByResourceGroup(RG, name)).getResponse().getStatusCode());
@@ -175,5 +179,8 @@ class CosmosLongRunningWritesCompatibilityTest {
         ManagementException gone = assertThrows(ManagementException.class,
                 () -> client.getSqlResources().getSqlRoleDefinition(definitionId, RG, ACCOUNT));
         assertEquals(404, gone.getResponse().getStatusCode());
+        assertEquals("NotFound", gone.getValue().getCode());
+        assertTrue(gone.getValue().getMessage().startsWith("Unable to find a SQL Role Definition with ID ["
+                + definitionId + "]."), gone.getValue().getMessage());
     }
 }

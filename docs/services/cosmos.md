@@ -113,6 +113,12 @@ How it departs from Azure:
     `{"status": "Succeeded"}`.
   - Deleting what is not there answers `204`. An operation is kept in memory, the newest 1024; an unknown one is
     `404`.
+- A missing account answers ARM's envelope, `{"error": {"code": "ResourceNotFound", ...}}`. A missing SQL database,
+  container, role definition or role assignment answers as recordings of 2025 and 2026 show it, with no envelope:
+  `{"code": "NotFound", "message": ...}`, the message the data plane's NotFound wrapped twice and ending in
+  `Request URI: /dbs/{db}[/colls/{c}]`, or `Unable to find a SQL Role Definition with ID [{id}].` (or `Assignment`).
+  Its ActivityId and replica path are random. A child of a missing parent (`ParentResourceNotFound`) and a missing
+  `throughputSettings/default` keep ARM's envelope: no recording shows them.
 - An account's primary key starts as the well-known emulator key
   (`C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==`); its secondary and
   read-only keys are random. `regenerateKey` replaces the key before it answers. The data plane checks the keys

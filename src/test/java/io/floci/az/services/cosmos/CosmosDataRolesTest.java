@@ -25,6 +25,7 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -147,7 +148,13 @@ class CosmosDataRolesTest {
                         PREFIX + "readMetadata",
                         PREFIX + "sqlDatabases/containers/*",
                         PREFIX + "sqlDatabases/containers/items/*"));
-        given().get(account("defs") + "/sqlRoleDefinitions/" + UUID.randomUUID() + API).then().statusCode(404);
+        // A missing one answers as a 2025 recording does: no ARM error envelope, the definition's id in brackets.
+        String missing = UUID.randomUUID().toString();
+        String message = given().get(account("defs") + "/sqlRoleDefinitions/" + missing + API).then().statusCode(404)
+                .body("code", equalTo("NotFound")).body("error", nullValue())
+                .extract().path("message");
+        assertTrue(message.matches("Unable to find a SQL Role Definition with ID \\[" + missing + "\\]\\.\r\n"
+                + "ActivityId: [0-9a-f-]{36}, Microsoft\\.Azure\\.Documents\\.Common/2\\.14\\.0"), message);
     }
 
     /** Creates custom definition {@code name} on the account with {@code dataActions}; answers its ARM id. */
@@ -261,7 +268,12 @@ class CosmosDataRolesTest {
 
         given().delete(id + API).then().statusCode(202);
         given().delete(id + API).then().statusCode(204);
-        given().get(id + API).then().statusCode(404);
+        String name = id.substring(id.lastIndexOf('/') + 1);
+        String message = given().get(id + API).then().statusCode(404)
+                .body("code", equalTo("NotFound")).body("error", nullValue())
+                .extract().path("message");
+        assertTrue(message.matches("Unable to find a SQL Role Assignment with ID \\[" + name + "\\]\\.\r\n"
+                + "ActivityId: [0-9a-f-]{36}, Microsoft\\.Azure\\.Documents\\.Common/2\\.14\\.0"), message);
     }
 
     @Test
