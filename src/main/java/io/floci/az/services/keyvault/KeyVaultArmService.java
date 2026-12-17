@@ -120,6 +120,11 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
     /** Where a deleted vault's document keeps the vault it replaced, for a recover. Never returned to a client. */
     private static final String ORIGINAL_VAULT = "vault";
 
+    private static final String RBAC_AUTHORIZATION = "enableRbacAuthorization";
+
+    /** The first API version whose new vaults are RBAC vaults by default. */
+    private static final String RBAC_DEFAULT_SINCE = "2026-02-01";
+
     /** The spec's default for {@code softDeleteRetentionInDays}. */
     private static final int DEFAULT_RETENTION_DAYS = 90;
 
@@ -488,15 +493,20 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
     private Response createOrUpdateVault(AzureRequest req, ArmResourceId id) {
         Map<String, Object> request = ArmJson.parseBodyLenient(req);
         List<Stored<Map<String, Object>>> deleted = deletedVaultsNamed(id.subscriptionId(), id.name());
-        Map<String, Object> body = isRecover(request) && !deleted.isEmpty()
+        boolean recovers = isRecover(request) && !deleted.isEmpty();
+        Map<String, Object> body = recovers
             ? recovering(ArmJson.cast(deleted.getFirst().value().get(ORIGINAL_VAULT)), request)
             : request;
         Optional<List<Map<String, Object>>> listed = VaultAccessPolicies.listed(body);
+        // A recover restores a vault with its own model: the create's default is for a new vault only.
+        Boolean newVaultModel = !recovers && rbacByDefault(req) ? Boolean.TRUE : null;
         ArmResourceStore.Written<Map<String, Object>> write = vaults.createOrUpdate(id, existing -> vaultDocument(body,
             existing.map(KeyVaultArmService::idOf).orElse(id.id()),
             existing.map(document -> String.valueOf(document.get("name"))).orElse(id.name()),
             listed.orElseGet(() -> existing.map(document -> accessPolicies(ArmJson.cast(document.get("properties"))))
-                .orElse(List.of())), defaults.defaultLocation(req.scope())));
+                .orElse(List.of())), defaults.defaultLocation(req.scope()),
+            existing.isPresent() ? ArmJson.cast(existing.get().get("properties")).get(RBAC_AUTHORIZATION)
+                : newVaultModel));
         Map<String, Object> written = write.stored().value();
         deleted.forEach(stored -> deletedVaults.delete(stored.id()));
         LOG.infov("ARM: {0} key vault {1} (vaultUri={2})", write.created() ? "created" : "updated",
@@ -534,6 +544,20 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
         return Response.ok(response).build();
     }
 
+    /**
+     * Whether a vault this request creates without {@code enableRbacAuthorization} is an RBAC vault: from API version
+     * 2026-02-01, previews included, "the default access control model is Azure RBAC (enableRbacAuthorization =
+     * true). This default applies only to create operations" (Learn, "Plan for Azure RBAC as the default access
+     * control model in Key Vault"); the specification's default is {@code true} from 2026-02-01 and {@code false}
+     * before it. An older version leaves the setting out, as floci-az did before: such a vault is read as one with
+     * access policies either way.
+     */
+    private static boolean rbacByDefault(AzureRequest req) {
+        String apiVersion = req.queryParams() == null ? null : req.queryParams().get("api-version");
+        return apiVersion != null && apiVersion.length() >= RBAC_DEFAULT_SINCE.length()
+            && apiVersion.substring(0, RBAC_DEFAULT_SINCE.length()).compareTo(RBAC_DEFAULT_SINCE) >= 0;
+    }
+
     private static List<Map<String, Object>> accessPolicies(Map<String, Object> properties) {
         if (!(properties.get("accessPolicies") instanceof List<?> entries)) {
             return List.of();
@@ -551,10 +575,13 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
      * The vault document a PUT writes. {@code accessPolicies} is the body's list when it carries one, the stored
      * vault's when a re-PUT omits it, and empty for a new vault without one: the 2026-02-01 schema does not mark it
      * required, though its description says it is unless {@code createMode} is {@code recover}, so an omitted list is
-     * accepted rather than refused.
+     * accepted rather than refused. {@code rbacAuthorization} is the {@code enableRbacAuthorization} a body without one
+     * gets: the stored vault's, as "existing vaults keep their current access control model unless you explicitly
+     * change enableRbacAuthorization" (Learn), or the create's default ({@link #rbacByDefault}); null leaves it out.
      */
     private Map<String, Object> vaultDocument(Map<String, Object> body, String id, String vaultName,
-                                              List<Map<String, Object>> accessPolicies, String defaultLocation) {
+                                              List<Map<String, Object>> accessPolicies, String defaultLocation,
+                                              Object rbacAuthorization) {
         String location = ArmJson.string(body, "location", defaultLocation);
         Map<String, Object> bodyProps = body.containsKey("properties")
             ? ArmJson.cast(body.get("properties")) : Map.of();
@@ -568,6 +595,9 @@ public class KeyVaultArmService implements ArmProviderService, StoreIndexSource,
         properties.put("provisioningState", "Succeeded");
         properties.put("enableSoftDelete", true);
         properties.put("accessPolicies", accessPolicies);
+        if (rbacAuthorization != null) {
+            properties.put(RBAC_AUTHORIZATION, rbacAuthorization);
+        }
         copyStoredSettings(bodyProps, properties);
 
         Map<String, Object> resource = new LinkedHashMap<>();

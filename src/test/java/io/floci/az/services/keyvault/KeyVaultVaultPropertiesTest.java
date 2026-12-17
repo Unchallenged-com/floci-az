@@ -107,9 +107,73 @@ class KeyVaultVaultPropertiesTest {
             .body("$", not(hasKey("tags")))
             .body("properties.sku.name", equalTo("standard"))
             .body("properties.enableSoftDelete", equalTo(true))
-            .body("properties", not(hasKey("enableRbacAuthorization")))
             .body("properties", not(hasKey("publicNetworkAccess")))
             .body("properties", not(hasKey("enablePurgeProtection")));
+    }
+
+    @Test
+    void aCreateFromApiVersion20260201WithoutTheSettingMakesAnRbacVault() {
+        given().contentType("application/json").body(MINIMAL_BODY)
+            .when().put(VAULT + API)
+            .then().statusCode(201)
+            .body("properties.enableRbacAuthorization", equalTo(true));
+        given().when().get(VAULT + "?api-version=2025-05-01")
+            .then().statusCode(200)
+            .body("properties.enableRbacAuthorization", equalTo(true));
+    }
+
+    @Test
+    void aPreviewVersionAfter20260201AlsoMakesAnRbacVault() {
+        putAt("2026-06-01-preview", MINIMAL_BODY, 201);
+
+        given().when().get(VAULT + API)
+            .then().statusCode(200)
+            .body("properties.enableRbacAuthorization", equalTo(true));
+    }
+
+    @Test
+    void aCreateFromAnOlderApiVersionLeavesTheSettingOut() {
+        putAt("2025-05-01", MINIMAL_BODY, 201);
+        given().when().get(VAULT + API)
+            .then().statusCode(200)
+            .body("properties", not(hasKey("enableRbacAuthorization")));
+
+        given().when().delete(VAULT + API).then().statusCode(anyOf(equalTo(200), equalTo(204)));
+        putAt("2024-12-01-preview", MINIMAL_BODY, 201);
+        given().when().get(VAULT + API)
+            .then().statusCode(200)
+            .body("properties", not(hasKey("enableRbacAuthorization")));
+    }
+
+    @Test
+    void anExplicitFalseFromApiVersion20260201KeepsAccessPolicies() {
+        put(MINIMAL_BODY.replace("\"accessPolicies\": []", "\"accessPolicies\": [], \"enableRbacAuthorization\": false"));
+
+        given().when().get(VAULT + API)
+            .then().statusCode(200)
+            .body("properties.enableRbacAuthorization", equalTo(false));
+    }
+
+    @Test
+    void anUpdateWithoutTheSettingKeepsTheVaultsAccessControlModel() {
+        putAt("2025-05-01", MINIMAL_BODY, 201);
+        putAt("2026-02-01", MINIMAL_BODY, 200);
+        given().when().get(VAULT + API)
+            .then().statusCode(200)
+            .body("properties", not(hasKey("enableRbacAuthorization")));
+
+        putAt("2026-02-01", MINIMAL_BODY.replace("\"accessPolicies\": []",
+            "\"accessPolicies\": [], \"enableRbacAuthorization\": false"), 200);
+        putAt("2026-05-15", MINIMAL_BODY, 200);
+        given().when().get(VAULT + API)
+            .then().statusCode(200)
+            .body("properties.enableRbacAuthorization", equalTo(false));
+    }
+
+    private static void putAt(String apiVersion, String body, int status) {
+        given().contentType("application/json").body(body)
+            .when().put(VAULT + "?api-version=" + apiVersion)
+            .then().statusCode(status);
     }
 
     @Test

@@ -25,7 +25,8 @@ import java.util.Optional;
  * authorization of data actions, and the access policies specified in vault properties will be ignored. When false,
  * the key vault will use the access policies" (the {@code Microsoft.KeyVault} 2026-05-15 specification); "vaults where
  * enableRbacAuthorization is null (from older API versions) continue using access policies" (Learn's "Plan for Azure
- * RBAC as the default access control model in Key Vault").
+ * RBAC as the default access control model in Key Vault"). A vault created from API version 2026-02-01 without the
+ * setting holds {@code true} ({@link KeyVaultArmService}).
  *
  * <ul>
  *   <li>Azure RBAC: the caller's role assignments, and its groups', at the secret, key or certificate, the vault or a
