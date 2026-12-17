@@ -35,6 +35,7 @@ class ArmSurfaceGoldenTest {
         Microsoft.App/containerApps/revisions                                          RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.App/managedEnvironments                                              RESOURCE_GROUP  REQUIRED  FILTER
         Microsoft.App/managedEnvironments/storages                                     RESOURCE_GROUP  OPTIONAL  FILTER
+        Microsoft.AppConfiguration/configurationStores                                 RESOURCE_GROUP  REQUIRED  FILTER
         Microsoft.Authorization/policyAssignments                                      EXTENSION       OPTIONAL  FILTER
         Microsoft.Authorization/policyDefinitions                                      SUBSCRIPTION    NONE      FILTER
         Microsoft.Authorization/policyExemptions                                       EXTENSION       OPTIONAL  FILTER
@@ -75,6 +76,8 @@ class ArmSurfaceGoldenTest {
         Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers                  RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/throughputSettings  RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.DocumentDB/databaseAccounts/sqlDatabases/throughputSettings          RESOURCE_GROUP  OPTIONAL  FILTER
+        Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments                       RESOURCE_GROUP  OPTIONAL  FILTER
+        Microsoft.DocumentDB/databaseAccounts/sqlRoleDefinitions                       RESOURCE_GROUP  OPTIONAL  FILTER
         Microsoft.EventGrid/eventSubscriptions                                         EXTENSION       OPTIONAL  PROVIDER_SERVICE
         Microsoft.EventGrid/systemTopics                                               RESOURCE_GROUP  REQUIRED  PROVIDER_SERVICE
         Microsoft.EventGrid/systemTopics/eventSubscriptions                            RESOURCE_GROUP  OPTIONAL  PROVIDER_SERVICE
@@ -177,6 +180,7 @@ class ArmSurfaceGoldenTest {
     private static final String NAMED = """
         Microsoft.ApiManagement/service    1-50    APIM    409    ServiceAlreadyExists
         Microsoft.App/containerApps    2-32    null    0    null
+        Microsoft.AppConfiguration/configurationStores    5-50    null    0    null
         Microsoft.Authorization/policyAssignments    1-64    null    0    null
         Microsoft.Authorization/policyDefinitions    1-64    null    0    null
         Microsoft.Authorization/policyExemptions    1-64    null    0    null
