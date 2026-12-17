@@ -24,8 +24,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -69,11 +69,12 @@ public class BlobAccessGate {
      * @param path        the resource path after the account ({@code container/blob}, or empty at the service)
      * @param publicLevel the public access level of a container in this account, empty when private or missing
      * @param publicAccessAllowed whether the account's {@code allowBlobPublicAccess} lets any container be public
-     * @param hierarchical whether the account has a hierarchical namespace, where roles are checked as
-     *                     {@link DataLakeRoleActions} says
+     * @param namespace   the account's paths: with a hierarchical namespace, roles are checked as
+     *                    {@link DataLakeRoleActions} says, and a request they refuse is checked against the paths'
+     *                    ACLs ({@link DataLakeAclChecks})
      */
     public Optional<Response> refusal(AzureRequest request, String path, Function<String, Optional<String>> publicLevel,
-                                      boolean publicAccessAllowed, BooleanSupplier hierarchical) {
+                                      boolean publicAccessAllowed, DataLakeNamespace namespace) {
         if (!config.strictStorageAccess()) {
             return Optional.empty();
         }
@@ -92,7 +93,7 @@ public class BlobAccessGate {
             return sasRefusal(request, auth, container, blob);
         }
         if (auth.type() == AuthType.BEARER) {
-            return bearerRefusal(request, container, blob, hierarchical.getAsBoolean());
+            return bearerRefusal(request, container, blob, namespace);
         }
         Supplier<Response> refused = publicAccessAllowed
                 ? () -> noAuthenticationInformation(request) : BlobAccessGate::authorizationFailure;
@@ -354,10 +355,11 @@ public class BlobAccessGate {
     /**
      * The token's check, then, under {@code strict-data-roles}, its principal's role: {@link BlobRoleActions} on the
      * Blob endpoint, {@link DataLakeRoleActions} on the Data Lake endpoint, where a rename also needs its action in the
-     * source's filesystem.
+     * source's filesystem. On a hierarchical namespace account, a request the roles refuse is served when the paths'
+     * ACLs grant it ({@link DataLakeAclChecks}).
      */
     private Optional<Response> bearerRefusal(AzureRequest request, String container, String blob,
-                                             boolean hierarchical) {
+                                             DataLakeNamespace namespace) {
         Set<String> audiences =
                 StorageAudiences.forRequest(request, config.cloud().defaultCloud(), CloudSuffix.BLOB, CloudSuffix.DFS);
         Optional<Response> invalid =
@@ -367,10 +369,14 @@ public class BlobAccessGate {
         if (invalid.isPresent()) {
             return invalid;
         }
+        boolean hierarchical = namespace.hierarchical();
+        Predicate<StorageDataRoles.Caller> acls = hierarchical
+                ? caller -> DataLakeAclChecks.grants(namespace, request, container, blob, caller) : caller -> false;
         if (!BlobServiceHandler.isDataLakeRequest(request)) {
-            return roleRefusal(request, BlobRoleActions.of(request, container, blob), hierarchical);
+            return roleRefusal(request, BlobRoleActions.of(request, container, blob), hierarchical, acls);
         }
-        Optional<Response> refused = roleRefusal(request, DataLakeRoleActions.of(request, container, blob), true);
+        Optional<Response> refused =
+                roleRefusal(request, DataLakeRoleActions.of(request, container, blob), true, acls);
         if (refused.isPresent() || blob == null || !isDataLakeRename(request)) {
             return refused;
         }
@@ -378,14 +384,14 @@ public class BlobAccessGate {
                 BlobServiceHandler.parseDataLakeRenameSource(request.headers().getHeaderString("x-ms-rename-source"));
         // A malformed source is the handler's 400 (InvalidSourceUri), not an authorization failure.
         return source == null ? Optional.empty()
-                : roleRefusal(request, DataLakeRoleActions.renameSource(source.filesystem()), true);
+                : roleRefusal(request, DataLakeRoleActions.renameSource(source.filesystem()), true, acls);
     }
 
     private Optional<Response> roleRefusal(AzureRequest request, Optional<StorageDataRoles.Operation> operation,
-                                           boolean hierarchical) {
+                                           boolean hierarchical, Predicate<StorageDataRoles.Caller> acls) {
         Optional<StorageDataRoles.Operation> checked =
                 hierarchical ? operation.map(DataLakeRoleActions::onHierarchicalNamespace) : operation;
-        return dataRoles.refusal(request, checked).map(StorageAccessRefusal::toXml);
+        return dataRoles.refusal(request, checked, acls).map(StorageAccessRefusal::toXml);
     }
 
     /**

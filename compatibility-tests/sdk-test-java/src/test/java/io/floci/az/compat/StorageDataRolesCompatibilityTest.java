@@ -15,6 +15,7 @@ import com.azure.storage.file.datalake.DataLakeFileClient;
 import com.azure.storage.file.datalake.DataLakeFileSystemClient;
 import com.azure.storage.file.datalake.DataLakeServiceClientBuilder;
 import com.azure.storage.file.datalake.models.DataLakeStorageException;
+import com.azure.storage.file.datalake.models.PathPermissions;
 import com.azure.storage.queue.QueueClient;
 import com.azure.storage.queue.QueueClientBuilder;
 import com.azure.storage.queue.models.QueueStorageException;
@@ -256,6 +257,31 @@ class StorageDataRolesCompatibilityTest {
         assign(account, "/blobServices/default/containers/lake", BLOB_CONTRIBUTOR);
         fileSystem(account, "lake").getFileClient("dir/data.csv").rename(null, "dir/moved.csv");
         assertTrue(fileSystem(account, "lake").getFileClient("dir/moved.csv").exists());
+    }
+
+    @Test
+    @DisplayName("Data Lake: with no role, a path's owner reads it through its ACL until its permissions take read away")
+    void dataLakeOwnerAcl() throws Exception {
+        String account = createAccount(true);
+        String contributor = assign(account, "", BLOB_CONTRIBUTOR);
+        DataLakeFileSystemClient writer = fileSystem(account, "lake");
+        writer.create();
+        DataLakeFileClient file = writer.createDirectory("dir").createFile("data.csv");
+        file.append(BinaryData.fromString("a,b"), 0);
+        file.flush(3, true);
+        unassign(contributor);
+
+        DataLakeFileClient owned = fileSystem(account, "lake").getFileClient("dir/data.csv");
+        assertEquals(principal, owned.getAccessControl().getOwner());
+        ByteArrayOutputStream content = new ByteArrayOutputStream();
+        owned.read(content);
+        assertEquals("a,b", content.toString(StandardCharsets.UTF_8));
+
+        owned.setPermissions(PathPermissions.parseOctal("0040"), null, null);
+        DataLakeStorageException refused = assertThrows(DataLakeStorageException.class,
+                () -> owned.read(new ByteArrayOutputStream()));
+        assertEquals(403, refused.getStatusCode());
+        assertEquals(MISMATCH, refused.getErrorCode());
     }
 
     @Test

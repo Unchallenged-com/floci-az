@@ -154,7 +154,7 @@ public class RoleAssignmentEvaluator {
     }
 
     /** The principal and every group it belongs to, directly or through other groups, lowercased. */
-    private Set<String> principalAndGroups(String tenantId, String principalId) {
+    public Set<String> principalAndGroups(String tenantId, String principalId) {
         Set<String> out = new LinkedHashSet<>();
         Deque<String> pending = new ArrayDeque<>(List.of(principalId));
         while (!pending.isEmpty()) {

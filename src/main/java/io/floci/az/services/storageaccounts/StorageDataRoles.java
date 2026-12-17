@@ -9,6 +9,7 @@ import io.floci.az.core.auth.StorageAccessRefusal;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.cloud.CloudSuffix;
+import io.floci.az.core.directory.AzureDirectory;
 import io.floci.az.services.authorization.RoleAssignmentEvaluator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -16,7 +17,10 @@ import org.jboss.logging.Logger;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * {@code parity-overrides.strict-data-roles} for Blob, Queue and Table requests whose Bearer token
@@ -28,6 +32,11 @@ import java.util.Optional;
  * their {@code Actions}, as the built-in Storage roles hold them. The refusal is
  * {@code 403 AuthorizationPermissionMismatch}, "This request is not authorized to perform this operation using this
  * permission.", the answer Learn's troubleshooting guide and recorded errors of 2026 give for a missing role.
+ *
+ * <p>A request the roles refuse may still be granted otherwise, as a hierarchical namespace account's POSIX ACLs
+ * grant it: the caller passes what grants it ({@link #refusal(AzureRequest, Optional, Predicate)}), asked only for a
+ * principal of the account's own tenant, since Learn's "Access control lists (ACLs) in Azure Data Lake Storage" says
+ * "ACLs apply only to security principals in the same tenant".
  *
  * <p>An account with no {@code Microsoft.Storage/storageAccounts} resource, such as the development account, has no
  * scope a role could be assigned at, so a role-checked request to it is refused.
@@ -75,15 +84,29 @@ public class StorageDataRoles {
         }
     }
 
+    /**
+     * The principal of an accepted Bearer token, of the account's tenant, as a check other than its roles sees it.
+     *
+     * @param objectId        its {@code oid}
+     * @param groups          itself and every group it belongs to, transitively, lowercased
+     * @param holdsDataAction whether its roles allow a data action (after {@code Microsoft.Storage/storageAccounts/})
+     *                        at the operation's scope
+     */
+    public record Caller(String objectId, Set<String> groups, Predicate<String> holdsDataAction) {
+    }
+
     private final EmulatorConfig config;
     private final GlobalNameRegistry names;
     private final RoleAssignmentEvaluator roles;
+    private final AzureDirectory directory;
 
     @Inject
-    public StorageDataRoles(EmulatorConfig config, GlobalNameRegistry names, RoleAssignmentEvaluator roles) {
+    public StorageDataRoles(EmulatorConfig config, GlobalNameRegistry names, RoleAssignmentEvaluator roles,
+                            AzureDirectory directory) {
         this.config = config;
         this.names = names;
         this.roles = roles;
+        this.directory = directory;
     }
 
     /**
@@ -91,7 +114,17 @@ public class StorageDataRoles {
      * {@code operation}; empty when {@code strict-data-roles} is off or the operation is not one the switch checks.
      */
     public Optional<StorageAccessRefusal> refusal(AzureRequest request, Optional<Operation> operation) {
-        return refusal(request, request.headers().getHeaderString("Authorization"), request.accountName(), operation);
+        return refusal(request, operation, caller -> false);
+    }
+
+    /**
+     * As {@link #refusal(AzureRequest, Optional)}, but a request the roles refuse is served when {@code grants}
+     * accepts its caller.
+     */
+    public Optional<StorageAccessRefusal> refusal(AzureRequest request, Optional<Operation> operation,
+                                                  Predicate<Caller> grants) {
+        return refusal(request, request.headers().getHeaderString("Authorization"), request.accountName(), operation,
+                grants);
     }
 
     /**
@@ -104,6 +137,11 @@ public class StorageDataRoles {
      */
     public Optional<StorageAccessRefusal> refusal(AzureRequest request, String authorization, String accountName,
                                                   Optional<Operation> operation) {
+        return refusal(request, authorization, accountName, operation, caller -> false);
+    }
+
+    private Optional<StorageAccessRefusal> refusal(AzureRequest request, String authorization, String accountName,
+                                                   Optional<Operation> operation, Predicate<Caller> grants) {
         if (!config.strictDataRoles() || operation.isEmpty()) {
             return Optional.empty();
         }
@@ -111,7 +149,8 @@ public class StorageDataRoles {
         String tenant = token.claims().getOrDefault("tid", "");
         CloudProfile cloud = request.scope() == null
                 ? CloudCatalog.forNameOrPublic(config.cloud().defaultCloud()) : request.scope().cloud();
-        Optional<String> account = names.owner(cloud, CloudSuffix.BLOB, accountName).map(ArmResourceId::id);
+        Optional<ArmResourceId> resource = names.owner(cloud, CloudSuffix.BLOB, accountName);
+        Optional<String> account = resource.map(ArmResourceId::id);
         if (account.isPresent()) {
             String scope = account.get() + operation.get().scope();
             boolean allowed = operation.get().anyOf().stream().anyMatch(actions -> actions.stream()
@@ -119,6 +158,15 @@ public class StorageDataRoles {
                             ? roles.allowsDataAction(tenant, token.oid(), scope, PREFIX + action.name())
                             : roles.allowsAction(tenant, token.oid(), scope, PREFIX + action.name())));
             if (allowed) {
+                return Optional.empty();
+            }
+            boolean sameTenant =
+                    directory.tenantOfSubscription(resource.get().subscriptionId()).equalsIgnoreCase(tenant);
+            if (sameTenant && token.oid() != null && grants.test(new Caller(token.oid(),
+                    roles.principalAndGroups(tenant, token.oid().toLowerCase(Locale.ROOT)),
+                    action -> roles.allowsDataAction(tenant, token.oid(), scope, PREFIX + action)))) {
+                LOG.infov("Granted {0} /{1} to {2}, which holds no role allowing {3} on {4}, by the paths' ACLs",
+                        request.method(), request.resourcePath(), token.oid(), operation.get().anyOf(), scope);
                 return Optional.empty();
             }
         }

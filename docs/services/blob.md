@@ -81,6 +81,15 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   operations require an HNS-enabled account. Accounts listed in `hierarchical-namespace-accounts`
   have HNS enabled by default; ARM-created accounts can also enable it with
   `properties.isHnsEnabled: true`. Other custom account names use a flat namespace by default.
+  On an HNS account, a path records who created it, as Learn's "Access control lists (ACLs) in Azure Data Lake
+  Storage" says: the owner is the token's principal (`oid`) for a Bearer request, `$superuser` for Shared Key, an
+  account SAS or a service SAS, and for a user delegation SAS the object id of its `saoid` or `suoid`, else its
+  `skoid` (Learn's "Create a user delegation SAS"); the owning group is the creator for a filesystem's root and the
+  parent's owning group for any other path. A path created under a directory with a default ACL takes it as its
+  access ACL, and a directory also as its default ACL, `x-ms-permissions` filtering the owning user's, mask's and
+  other's entries and `x-ms-umask` ignored, as the HDFS permissions guide Learn points to describes. A request
+  without credentials, which only the default mode serves, records the all-zero GUID, as before. Paths a blob
+  write creates through the Blob endpoint are owned the same way, and a blob it replaces keeps its owner and ACL.
   As in Azure, HNS is fixed when the account is created: a later PUT that sends a different
   `isHnsEnabled` value returns `400 AccountPropertyCannotBeUpdated`, while a PUT that omits the
   property keeps the current setting.
@@ -470,6 +479,34 @@ owners and ACLs without the actions those take. Every operation on a path is sco
 operation sent to the Data Lake host (`restype` or `comp`), as the Data Lake SDKs send Create File System as Create
 Container, takes the Blob operation's action.
 
+On a hierarchical namespace account, a request the roles refuse is then checked against the POSIX ACLs of the paths
+it touches, on either endpoint, as Learn's "Access control model in Azure Data Lake Storage" ("How permissions are
+evaluated") has it, and served when they grant it. Only for a principal of the account's tenant: "ACLs apply only to
+security principals in the same tenant". Each path's ACL is evaluated as Learn's "Access control lists (ACLs) in
+Azure Data Lake Storage" does ("How the system evaluates ACL permissions"): the owning user's entry for the path's
+owner, else a named user's entry, else the owning group's and named groups' entries of the groups the principal
+belongs to, else other; the mask (`mask::`) limits the named users', the owning group's and the named groups'
+entries. An operation needs, as that page's "Common scenarios" table gives it:
+
+| Operation | Needs |
+|---|---|
+| Read a file (Path Read, Get Blob) | `R--` on it |
+| Append (Path Update `append`, `flush`; Append Block) | `RW-` on it |
+| Create or update a file or directory (Path Create, Put Blob, Put Block, Put Block List) | `-WX` on its parent, or on the closest directory above it that exists |
+| Delete a file | `-WX` on its parent |
+| Delete a directory | `-WX` on its parent, `RWX` on it and every directory in it |
+| List a directory (List Paths, List Blobs) | `R-X` on it |
+| Rename | `-WX` on the source's parent and on the destination's |
+| Set Properties, Set Blob Metadata, Set Blob Properties | `-W-` on the path |
+| Get Properties, Get Blob Properties, Get Blob Metadata | `R--` on the path |
+| `getStatus`, `getAccessControl` | nothing on the path |
+| Set Access Control | being the path's owner, and a member of a new owning group; never a new owner |
+
+and `--X` on every directory above the path, the filesystem's root included. A role that allows `blobs/read` stands
+for the `R` the ACLs ask, as Learn's combined table has the Storage Blob Data Reader append with `-W-` on the file. On
+a directory with the sticky bit (`t`), deleting or renaming a child also needs the principal to own the directory or
+the child.
+
 A refusal is `403 AuthorizationPermissionMismatch`, "This request is not authorized to perform this operation using
 this permission.": the code Learn's 403 troubleshooting guide gives for an insufficient RBAC role, with the message
 recorded errors of 2026 show:
@@ -489,9 +526,25 @@ Emulator choices and gaps, with no source to settle them:
 - **Data Lake operations**: the actions of the table above, but for a rename and the access control changes, are
   those of the Blob operation each matches, since no Learn page lists a Data Lake operation's action. `checkAccess`
   takes `blobs/read` like the other property reads.
-- **POSIX ACLs**: on a hierarchical namespace account, Azure checks a path's ACLs when the caller's roles do not allow
-  the request (Learn's "Access control model in Azure Data Lake Storage"); floci-az checks roles only, so it refuses
-  what an ACL alone would grant.
+- **POSIX ACL operations**: Learn's tables give the permissions of reading, appending, creating or updating a file,
+  deleting a file or a directory and listing a directory. The rest follow the HDFS permissions guide Learn points to:
+  a rename, write and execute on both parents; Set Properties, Set Blob Metadata and Set Blob Properties, write on
+  the path; Path Get Properties (no `action`), Get Blob Properties and Get Blob Metadata, read; `getStatus` and
+  `getAccessControl`, execute above the path alone; Set Access Control, the owner, as Learn's "The owning user" says,
+  with execute above the path. A flush is an append, a Put Block or Put Block List a create. Listing blobs reads
+  the directory of `prefix` up to its last `/`, the root without one; a recursive List Paths checks only the
+  directory it names. Operations the ACLs do not cover are refused when the roles do: filesystem operations,
+  Set Access Control Recursive, a lease, `checkAccess`, tags, tiers, snapshots and a copy's source. A path that does
+  not exist is the operation's `404`, once execute above it is granted.
+- **Reading through a role**: Learn's combined table lets the Storage Blob Data Reader append with `-W-` on the file,
+  where an ACL alone needs `RW-`: a role that allows `blobs/read` stands for every read the ACLs check. It does not
+  stand for execute, which the same table still asks of the Reader.
+- **Learn's pseudocode** applies the mask to other, where its text says "The mask applies only to the ACL entry of a
+  named user, named group, and the owning group"; floci-az follows the text, as POSIX does.
+- **Execute above a path for its owner's changes**: Learn says the owner can change its path's permissions; the HDFS
+  guide asks execute above it too, as for any operation, which floci-az follows.
+- **Default ACL and `x-ms-permissions`**: Learn says a parent's default ACL sets a new path's ACL and that the umask
+  is then ignored, not what the requested permissions do; they filter the copied entries, as in HDFS.
 - **Put Blob, Copy Blob, Put Blob from URL, Snapshot Blob, Append Block, Incremental Copy**: Learn asks
   `blobs/write` to replace a blob and allows `blobs/add/action` to create one; the check runs before the operation
   knows which, so either is accepted.
@@ -531,10 +584,10 @@ Emulator choices and gaps, with no source to settle them:
   atomically in the local backend rather than reproducing Azure's server-side multi-request batching.
   Hadoop observes a completed operation with no continuation token, which is protocol-compatible for
   the caller. The full Azure source/destination lease-transfer and time-condition matrix is not modeled.
-- **ADLS access control is metadata-compatible, not a full POSIX authorization engine** - owner,
-  group, permissions and ACLs round-trip through the Hadoop/DFS wire protocol, and `checkAccess`
-  validates path existence and request shape. It does not deny requests based on emulated POSIX ACLs;
-  authentication/SAS authorization remains the emulator's access-control boundary.
+- **ADLS access control is checked only for Bearer requests under `strict-data-roles`** - owner,
+  group, permissions and ACLs round-trip through the Hadoop/DFS wire protocol, and grant what roles do not under
+  [Data roles](#data-roles). `checkAccess` validates path existence and request shape without evaluating the ACL,
+  and a user delegation SAS with `suoid` is not checked against ACLs.
 - **ADLS close/event semantics are storage-only** - `close=true` is accepted and committed data is
   immediately visible, but Azure Event Grid/change-notification side effects are not emulated.
 - **SAS enforcement supports shared-key service SAS and user delegation SAS.** Service SAS

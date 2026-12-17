@@ -1,0 +1,336 @@
+package io.floci.az.services;
+
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.util.Map;
+import java.util.UUID;
+
+import static io.floci.az.testing.StorageSigning.accountSas;
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.anyOf;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
+
+/**
+ * POSIX ACLs on a hierarchical namespace account under {@code parity-overrides.strict-data-roles}: a request the
+ * caller's roles do not allow is checked against the ACLs of the paths it touches (Learn's "Access control model in
+ * Azure Data Lake Storage", "How permissions are evaluated"), as Learn's "Access control lists (ACLs) in Azure Data
+ * Lake Storage" evaluates them: the owning user, named users through the mask, the owning group and named groups
+ * through the mask, then other; execute on every directory above the path; the permissions of its common scenarios
+ * table. The principal that creates a path owns it, and a new path's owning group is its parent's.
+ */
+@QuarkusTest
+@TestProfile(StorageDataRolesTest.Profile.class)
+@DisplayName("Storage: POSIX ACLs grant what roles do not on a hierarchical namespace account")
+class StorageDataLakeAclsTest {
+
+    private static final String SUB = "23930000-0000-4000-8000-000000000002";
+    private static final String RG = "/subscriptions/" + SUB + "/resourceGroups/datalake-acls-rg";
+    private static final String ARM_API = "?api-version=2023-05-01";
+    private static final String ASSIGNMENT_API = "?api-version=2022-04-01";
+    private static final String DEFINITIONS = "/providers/Microsoft.Authorization/roleDefinitions/";
+    private static final String OTHER_TENANT = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    private static final String VERSION = "2023-11-03";
+    private static final String MISMATCH = "AuthorizationPermissionMismatch";
+    private static final String BLOB_READER = "2a2b9908-6ea1-4ae2-8e65-a410df84e7d1";
+    private static final String BLOB_CONTRIBUTOR = "ba92f5b4-2d11-453d-a403-e96b0029c9fe";
+    private static final String BLOB_OWNER = "b7e6dc6d-f1e8-4753-8033-0f276bb0955b";
+    private static final String TRAVERSE = "user::rwx,group::r-x,other::---,mask::rwx,user:%s:--x";
+
+    private String adminToken;
+    private String admin;
+    private String callerToken;
+    private String caller;
+
+    @BeforeEach
+    void reset() {
+        given().post("/_floci/state/reset").then().statusCode(200);
+        adminToken = StorageDataLakeRolesTest.token(UUID.randomUUID().toString());
+        admin = StorageDataLakeRolesTest.oid(adminToken);
+        String appId = given().contentType("application/json").body("{\"displayName\": \"lake-reader\"}")
+                .post("/v1.0/applications").then().statusCode(201).extract().path("appId");
+        callerToken = StorageDataLakeRolesTest.token(appId);
+        caller = StorageDataLakeRolesTest.oid(callerToken);
+    }
+
+    private static String account(String name) {
+        return RG + "/providers/Microsoft.Storage/storageAccounts/" + name;
+    }
+
+    private static String container(String account, String name) {
+        return account(account) + "/blobServices/default/containers/" + name;
+    }
+
+    private static void assign(String scope, String role, String principal) {
+        given().contentType("application/json")
+                .body("{\"properties\":{\"roleDefinitionId\":\"/subscriptions/" + SUB + DEFINITIONS + role
+                        + "\",\"principalId\":\"" + principal + "\"}}")
+                .put(scope + "/providers/Microsoft.Authorization/roleAssignments/" + UUID.randomUUID()
+                        + ASSIGNMENT_API).then().statusCode(201);
+    }
+
+    private static String group(String name, String member) {
+        String id = given().contentType("application/json")
+                .body("{\"displayName\":\"" + name + "\",\"mailEnabled\":false,\"mailNickname\":\"" + name
+                        + "\",\"securityEnabled\":true}")
+                .post("/v1.0/groups").then().statusCode(201).extract().path("id");
+        if (member != null) {
+            given().contentType("application/json")
+                    .body("{\"@odata.id\": \"https://graph.microsoft.com/v1.0/directoryObjects/" + member + "\"}")
+                    .post("/v1.0/groups/" + id + "/members/$ref").then().statusCode(204);
+        }
+        return id;
+    }
+
+    private static RequestSpecification dfs(String token, String account) {
+        return given().auth().oauth2(token).header("x-ms-version", VERSION)
+                .header("Host", account + ".dfs.core.windows.net");
+    }
+
+    private RequestSpecification admin(String account) {
+        return dfs(adminToken, account);
+    }
+
+    private RequestSpecification caller(String account) {
+        return dfs(callerToken, account);
+    }
+
+    /** Sets {@code path}'s ACL as the admin; the root is {@code ""}. */
+    private void acl(String account, String path, String acl) {
+        admin(account).header("x-ms-acl", acl).patch("/fs/" + path + "?action=setAccessControl")
+                .then().statusCode(200);
+    }
+
+    /** The ACL that gives the caller {@code permissions} on a path, through a mask that lets all of them through. */
+    private String named(String permissions) {
+        return "user::rwx,group::r-x,other::---,mask::rwx,user:" + caller + ":" + permissions;
+    }
+
+    /**
+     * An HNS account whose filesystem {@code fs} holds {@code dir/file.txt} ("hello"), all written by the admin, and
+     * where the caller holds no role.
+     */
+    private void seed(String account) {
+        given().contentType("application/json")
+                .body("{\"location\": \"eastus\", \"kind\": \"StorageV2\", \"sku\": {\"name\": \"Standard_LRS\"},"
+                        + " \"properties\": {\"isHnsEnabled\": true}}")
+                .put(account(account) + ARM_API).then().statusCode(anyOf(equalTo(200), equalTo(201), equalTo(202)));
+        assign(account(account), BLOB_OWNER, admin);
+        admin(account).put("/fs?resource=filesystem").then().statusCode(201);
+        admin(account).put("/fs/dir?resource=directory").then().statusCode(201);
+        write(adminToken, account, "dir/file.txt", "hello");
+    }
+
+    private static void write(String token, String account, String path, String content) {
+        dfs(token, account).put("/fs/" + path + "?resource=file").then().statusCode(201);
+        dfs(token, account).body(content).patch("/fs/" + path + "?action=append&position=0").then().statusCode(202);
+        dfs(token, account).patch("/fs/" + path + "?action=flush&position=" + content.length()).then().statusCode(200);
+    }
+
+    @Test
+    void thePrincipalThatCreatesAPathOwnsItAndItsParentsGroupOwnsIt() {
+        seed("aclowner");
+        admin("aclowner").head("/fs/?action=getAccessControl").then().statusCode(200)
+                .header("x-ms-owner", admin).header("x-ms-group", admin);
+        admin("aclowner").head("/fs/dir/file.txt?action=getAccessControl").then().statusCode(200)
+                .header("x-ms-owner", admin).header("x-ms-group", admin);
+
+        acl("aclowner", "", String.format(TRAVERSE, caller));
+        acl("aclowner", "dir", named("-wx"));
+        caller("aclowner").put("/fs/dir/mine.txt?resource=file").then().statusCode(201);
+        caller("aclowner").put("/fs/dir/sub/deep?resource=directory").then().statusCode(201);
+        admin("aclowner").head("/fs/dir/mine.txt?action=getAccessControl").then().statusCode(200)
+                .header("x-ms-owner", caller).header("x-ms-group", admin);
+        admin("aclowner").head("/fs/dir/sub?action=getAccessControl").then().statusCode(200)
+                .header("x-ms-owner", caller).header("x-ms-group", admin);
+    }
+
+    @Test
+    void aPathCreatedWithAnAccountKeyOrSasIsOwnedBySuperuser() {
+        Map<String, String> sas = accountSas("b", "sco", "rwdlacup").query();
+        given().header("Host", "devstoreaccount1.dfs.core.windows.net").header("x-ms-version", VERSION)
+                .queryParams(sas).put("/sasfs?resource=filesystem").then().statusCode(201);
+        given().header("Host", "devstoreaccount1.dfs.core.windows.net").header("x-ms-version", VERSION)
+                .queryParams(sas).put("/sasfs/a/b.txt?resource=file").then().statusCode(201);
+        for (String path : new String[] {"/sasfs/", "/sasfs/a", "/sasfs/a/b.txt"}) {
+            given().header("Host", "devstoreaccount1.dfs.core.windows.net").header("x-ms-version", VERSION)
+                    .queryParams(sas).head(path + "?action=getAccessControl").then().statusCode(200)
+                    .header("x-ms-owner", "$superuser").header("x-ms-group", "$superuser");
+        }
+    }
+
+    @Test
+    void aNamedUserReadsThroughTheMaskWithExecuteOnEveryDirectoryAbove() {
+        seed("aclread");
+        caller("aclread").get("/fs/dir/file.txt").then().statusCode(403).header("x-ms-error-code", MISMATCH);
+        acl("aclread", "", String.format(TRAVERSE, caller));
+        acl("aclread", "dir", named("--x"));
+        acl("aclread", "dir/file.txt", named("r--"));
+        caller("aclread").get("/fs/dir/file.txt").then().statusCode(200).body(equalTo("hello"));
+        given().auth().oauth2(callerToken).header("x-ms-version", VERSION).get("/aclread/fs/dir/file.txt")
+                .then().statusCode(200).body(equalTo("hello"));
+        caller("aclread").body("x").patch("/fs/dir/file.txt?action=append&position=5").then().statusCode(403);
+
+        acl("aclread", "dir", named("r--"));
+        caller("aclread").get("/fs/dir/file.txt").then().statusCode(403);
+        acl("aclread", "dir", named("--x"));
+        acl("aclread", "dir/file.txt", "user::rw-,group::r--,other::---,mask::---,user:" + caller + ":r--");
+        caller("aclread").get("/fs/dir/file.txt").then().statusCode(403);
+    }
+
+    @Test
+    void theOwningGroupNamedGroupsAndOtherGrantToo() {
+        seed("aclgroup");
+        String readers = group("lake-readers", caller);
+        String outsiders = group("lake-outsiders", null);
+        acl("aclgroup", "", "user::rwx,group::r-x,other::--x");
+        acl("aclgroup", "dir", "user::rwx,group::r-x,other::--x");
+        acl("aclgroup", "dir/file.txt", "user::rw-,group::r--,other::---,mask::r--,group:" + outsiders + ":r--");
+        caller("aclgroup").get("/fs/dir/file.txt").then().statusCode(403);
+        acl("aclgroup", "dir/file.txt", "user::rw-,group::r--,other::---,mask::r--,group:" + readers + ":r--");
+        caller("aclgroup").get("/fs/dir/file.txt").then().statusCode(200);
+        acl("aclgroup", "dir/file.txt", "user::rw-,group::r--,other::r--");
+        caller("aclgroup").get("/fs/dir/file.txt").then().statusCode(200);
+
+        // The owning group is matched by membership: the admin owns the root's group, as a user, which no one joins.
+        admin("aclgroup").header("x-ms-group", readers).patch("/fs/dir/file.txt?action=setAccessControl")
+                .then().statusCode(200);
+        acl("aclgroup", "dir/file.txt", "user::rw-,group::r--,other::---");
+        caller("aclgroup").get("/fs/dir/file.txt").then().statusCode(200);
+    }
+
+    @Test
+    void theBlobDataReaderAppendsWithWriteOnTheFile() {
+        seed("aclappend");
+        assign(container("aclappend", "fs"), BLOB_READER, caller);
+        caller("aclappend").body("!").patch("/fs/dir/file.txt?action=append&position=5").then().statusCode(403);
+        acl("aclappend", "", String.format(TRAVERSE, caller));
+        acl("aclappend", "dir", named("--x"));
+        acl("aclappend", "dir/file.txt", named("-w-"));
+        caller("aclappend").body("!").patch("/fs/dir/file.txt?action=append&position=5").then().statusCode(202);
+        caller("aclappend").patch("/fs/dir/file.txt?action=flush&position=6").then().statusCode(200);
+        caller("aclappend").get("/fs/dir/file.txt").then().statusCode(200).body(equalTo("hello!"));
+    }
+
+    @Test
+    void creatingAndDeletingNeedWriteAndExecuteOnTheParentAndTheStickyBitKeepsOthersFiles() {
+        seed("aclcreate");
+        acl("aclcreate", "", String.format(TRAVERSE, caller));
+        caller("aclcreate").put("/fs/dir/new.txt?resource=file").then().statusCode(403);
+        acl("aclcreate", "dir", named("-wx"));
+        caller("aclcreate").put("/fs/dir/new.txt?resource=file").then().statusCode(201);
+        given().auth().oauth2(callerToken).header("x-ms-version", VERSION).header("x-ms-blob-type", "BlockBlob")
+                .body("blob").put("/aclcreate/fs/dir/blob.txt").then().statusCode(201);
+        caller("aclcreate").delete("/fs/dir/new.txt").then().statusCode(202);
+
+        admin("aclcreate").header("x-ms-permissions", "1777").patch("/fs/dir?action=setAccessControl")
+                .then().statusCode(200);
+        caller("aclcreate").delete("/fs/dir/file.txt").then().statusCode(403);
+        caller("aclcreate").delete("/fs/dir/blob.txt").then().statusCode(202);
+        admin("aclcreate").header("x-ms-permissions", "0777").patch("/fs/dir?action=setAccessControl")
+                .then().statusCode(200);
+        caller("aclcreate").delete("/fs/dir/file.txt").then().statusCode(202);
+    }
+
+    @Test
+    void deletingADirectoryNeedsReadWriteAndExecuteOnEveryDirectoryInIt() {
+        seed("acldelete");
+        admin("acldelete").put("/fs/dir/sub?resource=directory").then().statusCode(201);
+        acl("acldelete", "", named("-wx"));
+        acl("acldelete", "dir", named("rwx"));
+        caller("acldelete").delete("/fs/dir?recursive=true").then().statusCode(403);
+        acl("acldelete", "dir/sub", named("rwx"));
+        caller("acldelete").delete("/fs/dir?recursive=true").then().statusCode(202);
+    }
+
+    @Test
+    void renamingNeedsWriteAndExecuteOnBothParents() {
+        seed("aclrename");
+        admin("aclrename").put("/fs/to?resource=directory").then().statusCode(201);
+        acl("aclrename", "", String.format(TRAVERSE, caller));
+        acl("aclrename", "dir", named("-wx"));
+        caller("aclrename").header("x-ms-rename-source", "/fs/dir/file.txt").put("/fs/to/file.txt")
+                .then().statusCode(403);
+        acl("aclrename", "to", named("-wx"));
+        caller("aclrename").header("x-ms-rename-source", "/fs/dir/file.txt").put("/fs/to/file.txt")
+                .then().statusCode(201);
+        admin("aclrename").get("/fs/to/file.txt").then().statusCode(200).body(equalTo("hello"));
+    }
+
+    @Test
+    void listingADirectoryNeedsReadAndExecuteOnIt() {
+        seed("acllist");
+        acl("acllist", "", String.format(TRAVERSE, caller));
+        acl("acllist", "dir", named("r-x"));
+        caller("acllist").get("/fs?resource=filesystem&directory=dir").then().statusCode(200)
+                .body(containsString("dir/file.txt"));
+        given().auth().oauth2(callerToken).header("x-ms-version", VERSION)
+                .get("/acllist/fs?restype=container&comp=list&prefix=dir/").then().statusCode(200)
+                .body(containsString("dir/file.txt"));
+        caller("acllist").get("/fs?resource=filesystem").then().statusCode(403);
+        caller("acllist").head("/fs/dir/file.txt?action=getStatus").then().statusCode(200);
+    }
+
+    @Test
+    void theOwnerSetsPermissionsAclAndItsGroupsButNeverTheOwner() {
+        seed("aclchmod");
+        String mine = group("lake-mine", caller);
+        String theirs = group("lake-theirs", null);
+        assign(container("aclchmod", "fs"), BLOB_CONTRIBUTOR, caller);
+        write(callerToken, "aclchmod", "dir/own.txt", "x");
+        // Every operation needs execute on the directories above the path, as for the owner's own changes in HDFS.
+        caller("aclchmod").header("x-ms-permissions", "0600").patch("/fs/dir/own.txt?action=setAccessControl")
+                .then().statusCode(403);
+        acl("aclchmod", "", String.format(TRAVERSE, caller));
+        acl("aclchmod", "dir", named("--x"));
+        caller("aclchmod").header("x-ms-permissions", "0600").patch("/fs/dir/own.txt?action=setAccessControl")
+                .then().statusCode(200);
+        caller("aclchmod").header("x-ms-acl", "user::rw-,group::---,other::---,mask::r--,user:" + admin + ":r--")
+                .patch("/fs/dir/own.txt?action=setAccessControl").then().statusCode(200);
+        caller("aclchmod").header("x-ms-group", mine).patch("/fs/dir/own.txt?action=setAccessControl")
+                .then().statusCode(200);
+        caller("aclchmod").header("x-ms-group", theirs).patch("/fs/dir/own.txt?action=setAccessControl")
+                .then().statusCode(403).header("x-ms-error-code", MISMATCH);
+        caller("aclchmod").header("x-ms-owner", admin).patch("/fs/dir/own.txt?action=setAccessControl")
+                .then().statusCode(403);
+        caller("aclchmod").header("x-ms-permissions", "0777").patch("/fs/dir/file.txt?action=setAccessControl")
+                .then().statusCode(403);
+        admin("aclchmod").head("/fs/dir/own.txt?action=getAccessControl").then().statusCode(200)
+                .header("x-ms-owner", caller).header("x-ms-group", mine);
+    }
+
+    @Test
+    void aDefaultAclIsCopiedIntoTheAccessAclOfNewChildren() {
+        seed("acldefault");
+        acl("acldefault", "", String.format(TRAVERSE, caller));
+        acl("acldefault", "dir", named("--x") + ",default:user::rwx,default:group::r-x,default:other::---,"
+                + "default:mask::rwx,default:user:" + caller + ":r-x");
+        write(adminToken, "acldefault", "dir/child.txt", "inherited");
+        admin("acldefault").put("/fs/dir/sub?resource=directory").then().statusCode(201);
+        caller("acldefault").get("/fs/dir/child.txt").then().statusCode(200).body(equalTo("inherited"));
+        admin("acldefault").head("/fs/dir/sub?action=getAccessControl").then().statusCode(200)
+                .header("x-ms-acl", containsString("default:user:" + caller + ":r-x"))
+                .header("x-ms-acl", containsString(",user:" + caller + ":r-x"));
+        caller("acldefault").get("/fs/dir/file.txt").then().statusCode(403);
+    }
+
+    @Test
+    void anAclDoesNotApplyToAPrincipalOfAnotherTenant() {
+        seed("acltenant");
+        acl("acltenant", "", "user::rwx,group::r-x,other::--x");
+        acl("acltenant", "dir", "user::rwx,group::r-x,other::--x");
+        acl("acltenant", "dir/file.txt", "user::rw-,group::r--,other::r--");
+        String clientId = UUID.randomUUID().toString();
+        dfs(StorageDataLakeRolesTest.token(clientId), "acltenant").get("/fs/dir/file.txt").then().statusCode(200);
+        String foreign = given().formParam("grant_type", "client_credentials").formParam("client_id", clientId)
+                .formParam("client_secret", "unused").formParam("scope", "https://storage.azure.com/.default")
+                .when().post("/" + OTHER_TENANT + "/oauth2/v2.0/token")
+                .then().statusCode(200).extract().path("access_token");
+        dfs(foreign, "acltenant").get("/fs/dir/file.txt").then().statusCode(403).header("x-ms-error-code", MISMATCH);
+    }
+}

@@ -1,0 +1,253 @@
+package io.floci.az.services.blob;
+
+import io.floci.az.core.AzureRequest;
+import io.floci.az.services.storageaccounts.StorageDataRoles.Caller;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+
+import static io.floci.az.services.blob.DataLakeAcl.EXECUTE;
+import static io.floci.az.services.blob.DataLakeAcl.READ;
+import static io.floci.az.services.blob.DataLakeAcl.WRITE;
+
+/**
+ * Whether the POSIX ACLs of a hierarchical namespace account grant a request its caller's roles do not allow, on the
+ * Data Lake or the Blob endpoint. The permissions each operation needs are those of Learn's "Access control lists
+ * (ACLs) in Azure Data Lake Storage", "Common scenarios for ACL permissions": reading a file takes read on it,
+ * appending read and write, creating or updating a file write and execute on its parent, deleting a file write and
+ * execute on its parent, deleting a directory also read, write and execute on it and every directory in it, listing a
+ * directory read and execute on it; and execute on every directory above the path ("to grant a security principal
+ * read or write access to a file, you need to give the security principal Execute permissions to the root folder of
+ * the container, and to each folder in the hierarchy of folders that lead to the file"). Learn's "Permissions table:
+ * Combining Azure RBAC, ABAC, and ACLs" lets a role's read stand for the ACL's: the Storage Blob Data Reader appends
+ * with {@code -W-} on the file. The operations Learn's tables leave out follow the HDFS permissions guide Learn points
+ * to for its model: a rename takes write on the source's parent and on the destination's, setting properties write on
+ * the path, reading properties read, reading status or access control nothing but execute above the path; the owner
+ * changes its path's permissions, ACL and, as a member of the new group, owning group, and nothing else changes its
+ * owner. A write on a parent whose sticky bit is set (Learn's "The sticky bit in Data Lake Storage") also needs the
+ * caller to own the parent or the child, for a delete or a rename.
+ */
+final class DataLakeAclChecks {
+
+    private static final String READ_ACTION = "blobServices/containers/blobs/read";
+
+    private final DataLakeNamespace namespace;
+    private final String filesystem;
+    private final Caller caller;
+
+    private DataLakeAclChecks(DataLakeNamespace namespace, String filesystem, Caller caller) {
+        this.namespace = namespace;
+        this.filesystem = filesystem;
+        this.caller = caller;
+    }
+
+    /**
+     * Whether the ACLs grant {@code request} to {@code caller}; false for an operation no ACL grants (a filesystem
+     * operation, a tag, a lease, a copy source, a recursive ACL change).
+     *
+     * @param path the path in the filesystem, or {@code null} for the filesystem itself or its root
+     */
+    static boolean grants(DataLakeNamespace namespace, AzureRequest request, String filesystem, String path,
+                          Caller caller) {
+        if (filesystem.isEmpty()) {
+            return false;
+        }
+        DataLakeAclChecks checks = new DataLakeAclChecks(namespace, filesystem, caller);
+        String normalized = normalize(path);
+        return BlobServiceHandler.isDataLakeRequest(request)
+                ? checks.dataLake(request, normalized) : checks.blob(request, normalized, path == null);
+    }
+
+    private boolean dataLake(AzureRequest request, String path) {
+        String method = request.method().toUpperCase(Locale.ROOT);
+        Map<String, String> query = request.queryParams();
+        String action = query.getOrDefault("action", "");
+        if ("filesystem".equals(query.get("resource"))) {
+            return "GET".equals(method) && list(normalize(query.get("directory")));
+        }
+        String renameSource = request.headers().getHeaderString("x-ms-rename-source");
+        if ("PUT".equals(method) && renameSource != null) {
+            BlobServiceHandler.RenameSource source = BlobServiceHandler.parseDataLakeRenameSource(renameSource);
+            return source != null && source.filesystem().equals(filesystem) && rename(normalize(source.path()), path);
+        }
+        return switch (method) {
+            case "GET" -> read(path);
+            case "HEAD" -> switch (action) {
+                case "" -> read(path);
+                case "getStatus", "getAccessControl" -> traverse(path);
+                default -> false;
+            };
+            case "DELETE" -> delete(path);
+            case "PUT", "PATCH" -> switch (action) {
+                case "" -> query.get("resource") != null && create(path);
+                case "append", "flush" -> append(path);
+                case "setProperties" -> write(path);
+                case "setAccessControl" -> owns(request, path);
+                default -> false;
+            };
+            default -> false;
+        };
+    }
+
+    private boolean blob(AzureRequest request, String path, boolean container) {
+        String method = request.method().toUpperCase(Locale.ROOT);
+        Map<String, String> query = request.queryParams();
+        String comp = query.getOrDefault("comp", "");
+        if (container) {
+            return "GET".equals(method) && "list".equals(comp) && list(prefixDirectory(query.get("prefix")));
+        }
+        boolean read = "GET".equals(method) || "HEAD".equals(method);
+        if (read) {
+            return ("".equals(comp) || "metadata".equals(comp)) && read(path);
+        }
+        if ("DELETE".equals(method)) {
+            return comp.isEmpty() && delete(path);
+        }
+        if (!"PUT".equals(method) || request.headers().getHeaderString("x-ms-copy-source") != null) {
+            return false;
+        }
+        return switch (comp) {
+            case "", "block", "blocklist" -> create(path);
+            case "appendblock" -> append(path);
+            case "metadata", "properties" -> write(path);
+            default -> false;
+        };
+    }
+
+    /** A listing's directory: the prefix up to its last {@code /}, the root without one. */
+    private static String prefixDirectory(String prefix) {
+        if (prefix == null) {
+            return "";
+        }
+        int slash = prefix.lastIndexOf('/');
+        return slash < 0 ? "" : normalize(prefix.substring(0, slash));
+    }
+
+    private boolean read(String path) {
+        return traverse(path) && has(path, readBit());
+    }
+
+    private boolean write(String path) {
+        return traverse(path) && has(path, WRITE);
+    }
+
+    private boolean append(String path) {
+        return traverse(path) && has(path, readBit() | WRITE);
+    }
+
+    private boolean list(String directory) {
+        return traverse(directory) && has(directory, readBit() | EXECUTE);
+    }
+
+    /** Write and execute on the closest directory above {@code path} that exists, the one a create writes into. */
+    private boolean create(String path) {
+        String ancestor = parent(path);
+        while (!ancestor.isEmpty() && namespace.path(filesystem, ancestor).isEmpty()) {
+            ancestor = parent(ancestor);
+        }
+        return traverse(ancestor) && has(ancestor, WRITE | EXECUTE);
+    }
+
+    private boolean delete(String path) {
+        if (path.isEmpty() || !traverse(path) || !writableParent(path)) {
+            return false;
+        }
+        Optional<DataLakeNamespace.Path> target = namespace.path(filesystem, path);
+        if (target.isEmpty() || !target.get().directory()) {
+            return true;
+        }
+        List<String> directories = new ArrayList<>(namespace.directoriesUnder(filesystem, path));
+        directories.add(path);
+        return directories.stream().allMatch(directory -> has(directory, READ | WRITE | EXECUTE));
+    }
+
+    private boolean rename(String source, String destination) {
+        return !source.isEmpty() && traverse(source) && writableParent(source) && create(destination);
+    }
+
+    /** Write on the parent of {@code path} and, under a sticky bit, ownership of the parent or of {@code path}. */
+    private boolean writableParent(String path) {
+        String parent = parent(path);
+        if (!has(parent, WRITE)) {
+            return false;
+        }
+        Optional<DataLakeNamespace.Path> directory = namespace.path(filesystem, parent);
+        if (directory.isEmpty() || !DataLakeAcl.sticky(directory.get().permissions())) {
+            return true;
+        }
+        return owner(directory) || owner(namespace.path(filesystem, path));
+    }
+
+    /**
+     * Set Access Control by the path's owner: new permissions or ACL, and an owning group the owner is a member of;
+     * never a new owner.
+     */
+    private boolean owns(AzureRequest request, String path) {
+        String newOwner = request.headers().getHeaderString("x-ms-owner");
+        String newGroup = request.headers().getHeaderString("x-ms-group");
+        if (newOwner != null && !newOwner.isBlank()) {
+            return false;
+        }
+        if (newGroup != null && !newGroup.isBlank()
+                && !caller.groups().contains(newGroup.trim().toLowerCase(Locale.ROOT))) {
+            return false;
+        }
+        Optional<DataLakeNamespace.Path> target = namespace.path(filesystem, path);
+        return traverse(path) && (target.isEmpty() || owner(target));
+    }
+
+    private boolean owner(Optional<DataLakeNamespace.Path> path) {
+        return path.isPresent() && caller.objectId().equalsIgnoreCase(path.get().owner());
+    }
+
+    /** Execute on every existing directory above {@code path}, the root included. */
+    private boolean traverse(String path) {
+        if (path.isEmpty()) {
+            return true;
+        }
+        List<String> segments = Arrays.asList(path.split("/"));
+        for (int depth = 0; depth < segments.size(); depth++) {
+            String ancestor = String.join("/", segments.subList(0, depth));
+            Optional<DataLakeNamespace.Path> directory = namespace.path(filesystem, ancestor);
+            if (directory.isEmpty()) {
+                return true;
+            }
+            if (!granted(directory.get(), EXECUTE)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Whether the ACL of {@code path} grants {@code desired}; a missing path is the handler's 404, not a refusal. */
+    private boolean has(String path, int desired) {
+        return namespace.path(filesystem, path).map(found -> granted(found, desired)).orElse(true);
+    }
+
+    private boolean granted(DataLakeNamespace.Path path, int desired) {
+        return desired == 0 || DataLakeAcl.parse(path.acl())
+                .grants(path.owner(), path.group(), caller.objectId(), caller.groups(), desired);
+    }
+
+    /** The read bit, unless a role already allows the caller to read. */
+    private int readBit() {
+        return caller.holdsDataAction().test(READ_ACTION) ? 0 : READ;
+    }
+
+    private static String parent(String path) {
+        int slash = path.lastIndexOf('/');
+        return slash < 0 ? "" : path.substring(0, slash);
+    }
+
+    private static String normalize(String path) {
+        if (path == null) {
+            return "";
+        }
+        return String.join("/", Arrays.stream(path.split("/"))
+                .filter(segment -> !segment.isEmpty() && !".".equals(segment)).toList());
+    }
+}
