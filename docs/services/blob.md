@@ -607,12 +607,18 @@ entries. An operation needs, as that page's "Common scenarios" table gives it:
 | Set Properties, Set Blob Metadata, Set Blob Properties | `-W-` on the path |
 | Get Properties, Get Blob Properties, Get Blob Metadata | `R--` on the path |
 | `getStatus`, `getAccessControl` | nothing on the path |
+| `checkAccess` | the permissions of its `fsAction` on the path, as Learn's Path Get Properties page describes it |
+| Read a copy's source (Copy Blob, the From URL operations) | `R--` on it, as reading a file |
 | Set Access Control | being the path's owner, and a member of a new owning group; never a new owner |
 
 and `--X` on every directory above the path, the filesystem's root included. A role that allows `blobs/read` stands
 for the `R` the ACLs ask, as Learn's combined table has the Storage Blob Data Reader append with `-W-` on the file. On
 a directory with the sticky bit (`t`), deleting or renaming a child also needs the principal to own the directory or
-the child.
+the child. A user delegation SAS that names an object id in `suoid` is checked against the ACLs the same way, for that
+principal and its groups in the account's tenant, once the SAS itself allows the operation: "Azure Storage performs a
+POSIX ACL check against the object ID before it authorizes the operation. If this ACL check doesn't succeed, the
+operation fails" (Learn's "Create a user delegation SAS"). No role stands for an ACL permission there, and an
+operation the ACLs do not cover is left to the SAS's permissions.
 
 A refusal is `403 AuthorizationPermissionMismatch`, "This request is not authorized to perform this operation using
 this permission.": the code Learn's 403 troubleshooting guide gives for an insufficient RBAC role, with the message
@@ -648,9 +654,18 @@ Emulator choices and gaps, with no source to settle them:
   `getAccessControl`, execute above the path alone; Set Access Control, the owner, as Learn's "The owning user" says,
   with execute above the path. A flush is an append, a Put Block or Put Block List a create. Listing blobs reads
   the directory of `prefix` up to its last `/`, the root without one; a recursive List Paths checks only the
-  directory it names. Operations the ACLs do not cover are refused when the roles do: filesystem operations,
-  Set Access Control Recursive, a lease, `checkAccess`, tags, tiers, snapshots and a copy's source. A path that does
-  not exist is the operation's `404`, once execute above it is granted.
+  directory it names. Operations the ACLs do not cover are refused when the roles do: filesystem operations, a
+  lease, tiers, snapshots and a copy's destination. Tags are not covered either: Learn's blob index tags page says
+  "Additional permissions, separate from the underlying blob data, are required for index tag operations". A path
+  that does not exist is the operation's `404`, once execute above it is granted.
+- **`checkAccess` and roles**: a caller whose roles allow `blobs/read` is answered `200` whatever its `fsAction`, as
+  Learn's evaluation order serves a request its roles allow without reading the ACLs; a refused `checkAccess` is the
+  roles' `403 AuthorizationPermissionMismatch`.
+- **`suoid`**: the principal's groups are those of the account's tenant, the key's `sktid` being the emulator's;
+  a refusal is `403 AuthorizationPermissionMismatch`, as for the roles; no source gives the code of a refused ACL
+  check. A `suoid` on an account without a hierarchical namespace is not refused, and neither `saoid` nor `suoid` checks that
+  `skoid` holds `blobs/runAsSuperUser/action` or `blobs/manageOwnership/action`, which Learn asks for, nor the
+  ownership limits Learn sets on an `saoid`.
 - **Reading through a role**: Learn's combined table lets the Storage Blob Data Reader append with `-W-` on the file,
   where an ACL alone needs `RW-`: a role that allows `blobs/read` stands for every read the ACLs check. It does not
   stand for execute, which the same table still asks of the Reader.
@@ -708,10 +723,9 @@ Emulator choices and gaps, with no source to settle them:
   atomically in the local backend rather than reproducing Azure's server-side multi-request batching.
   Hadoop observes a completed operation with no continuation token, which is protocol-compatible for
   the caller. The full Azure source/destination lease-transfer and time-condition matrix is not modeled.
-- **ADLS access control is checked only for Bearer requests under `strict-data-roles`** - owner,
-  group, permissions and ACLs round-trip through the Hadoop/DFS wire protocol, and grant what roles do not under
-  [Data roles](#data-roles). `checkAccess` validates path existence and request shape without evaluating the ACL,
-  and a user delegation SAS with `suoid` is not checked against ACLs.
+- **ADLS access control is checked only under `strict-data-roles`** - owner, group, permissions and ACLs round-trip
+  through the Hadoop/DFS wire protocol, and grant what roles do not to Bearer requests, or refuse a user delegation
+  SAS with `suoid`, under [Data roles](#data-roles). Set Access Control Recursive is not served (`501`).
 - **ADLS close/event semantics are storage-only** - `close=true` is accepted and committed data is
   immediately visible, but Azure Event Grid/change-notification side effects are not emulated.
 - **SAS enforcement supports shared-key service SAS and user delegation SAS.** Service SAS
