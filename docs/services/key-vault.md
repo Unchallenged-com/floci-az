@@ -118,7 +118,12 @@ Under `parity-overrides.strict-data-roles` (on from `parity: strict`), a vault r
 accepted is served only when the vault's permission model allows its caller the operation. The model is the vault's
 `enableRbacAuthorization`: `true` uses Azure RBAC and ignores the access policies; `false`, or no value, uses the
 access policies, as Learn's "Plan for Azure RBAC as the default access control model in Key Vault" says of vaults
-created before API version 2026-02-01. A Managed HSM, whose local RBAC is its own role system, is not checked.
+created before API version 2026-02-01. A vault created with API version 2026-02-01 or later (previews included)
+without the setting gets `enableRbacAuthorization: true`, as that page and the specification's default from that
+version say; an older version leaves it out. A re-PUT without the setting keeps the vault's value, whatever its API
+version ("Existing vaults keep their current access control model unless you explicitly change
+enableRbacAuthorization"), and a `createMode: recover` restores the deleted vault's. A Managed HSM, whose
+local RBAC is its own role system, is not checked.
 
 **Azure RBAC.** The caller is the token's `oid`, with the groups it belongs to, transitively; the role assignments at
 the secret, key or certificate (`{vault id}/secrets/{name}`), the vault or any scope above it count, with each role's
@@ -178,8 +183,9 @@ Emulator choices and gaps, with no source to settle them:
   record shows a role that covers the vault but not the action.
 - **A vault with no `Microsoft.KeyVault/vaults` resource** answers the RBAC refusal: no role can be assigned at it.
   Its resource is `/providers/Microsoft.KeyVault/vaults/{name}` and its location empty.
-- **The default model of a new vault**: from API version 2026-02-01 a new vault without `enableRbacAuthorization` is
-  an RBAC vault on Azure; floci-az stores no value and answers by access policies.
+- **A vault created with an older API version without the setting**: the specification before 2026-02-01 says it is
+  "created with the default value of false", Learn that it is null; floci-az leaves it out, and both read as access
+  policies.
 - Group membership is read from the directory at each request; an assignment or an access policy applies at once.
 
 ## Management plane

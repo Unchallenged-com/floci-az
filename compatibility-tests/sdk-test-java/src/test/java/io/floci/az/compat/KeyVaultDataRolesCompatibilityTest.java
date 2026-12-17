@@ -91,14 +91,18 @@ class KeyVaultDataRolesCompatibilityTest {
         return group + "/providers/Microsoft.KeyVault/vaults/" + vault;
     }
 
-    /** A new vault of the default tenant; answers its name. */
-    private String createVault(boolean rbac, String accessPolicies) throws Exception {
+    /**
+     * A new vault of the default tenant, created with API version 2026-02-01; answers its name. {@code rbac} null
+     * leaves {@code enableRbacAuthorization} out of the request.
+     */
+    private String createVault(Boolean rbac, String accessPolicies) throws Exception {
         String vault = "kvsdk" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        String setting = rbac == null ? "" : "\"enableRbacAuthorization\":" + rbac + ",";
         send(HttpRequest.newBuilder(URI.create(vaultId(vault) + "?api-version=2026-02-01"))
                 .header("Authorization", armBearer).header("Content-Type", "application/json")
                 .PUT(HttpRequest.BodyPublishers.ofString("{\"location\":\"eastus\",\"properties\":{\"tenantId\":\""
-                        + EntraTokens.TENANT + "\",\"enableRbacAuthorization\":" + rbac
-                        + ",\"sku\":{\"family\":\"A\",\"name\":\"standard\"},\"accessPolicies\":" + accessPolicies
+                        + EntraTokens.TENANT + "\"," + setting
+                        + "\"sku\":{\"family\":\"A\",\"name\":\"standard\"},\"accessPolicies\":" + accessPolicies
                         + "}}")));
         return vault;
     }
@@ -152,6 +156,22 @@ class KeyVaultDataRolesCompatibilityTest {
         SecretClient reader = client(readOnly);
         assertEquals(403, refusal(() -> reader.setSecret("db-password", "v")).getResponse().getStatusCode());
         assertEquals(0, reader.listPropertiesOfSecrets().stream().count());
+    }
+
+    @Test
+    @DisplayName("a vault created with API version 2026-02-01 without the setting answers by roles")
+    void aVaultCreatedWithoutTheSettingAnswersByRoles() throws Exception {
+        String vault = createVault(null, "[{\"tenantId\":\"" + EntraTokens.TENANT + "\",\"objectId\":\""
+                + principal + "\",\"permissions\":{\"secrets\":[\"all\"]}}]");
+        SecretClient client = client(vault);
+        HttpResponseException refused = refusal(() -> client.getSecret("db-password"));
+        assertEquals(403, refused.getResponse().getStatusCode());
+        assertTrue(refused.getMessage().contains("Caller is not authorized to perform action on resource."),
+                refused.getMessage());
+
+        assign(vault, SECRETS_OFFICER);
+        client.setSecret("db-password", "s3cret");
+        assertEquals("s3cret", client.getSecret("db-password").getValue());
     }
 
     @Test

@@ -97,13 +97,17 @@ class KeyVaultDataRolesTest {
         return given().auth().oauth2(vaultToken).contentType("application/json");
     }
 
-    /** A vault in eastus; {@code rbac} null leaves {@code enableRbacAuthorization} out, as older API versions do. */
+    /** A vault in eastus; {@code rbac} null leaves {@code enableRbacAuthorization} out of the request. */
     private void createVault(String name, Boolean rbac, String accessPolicies) {
+        createVault(name, rbac, accessPolicies, ARM_API);
+    }
+
+    private void createVault(String name, Boolean rbac, String accessPolicies, String apiVersion) {
         String setting = rbac == null ? "" : "\"enableRbacAuthorization\": " + rbac + ", ";
         arm().body("{\"location\": \"eastus\", \"properties\": {\"tenantId\": \"" + TENANT + "\", " + setting
                         + "\"sku\": {\"family\": \"A\", \"name\": \"standard\"}, \"accessPolicies\": " + accessPolicies
                         + "}}")
-                .put(vault(name) + ARM_API).then().statusCode(anyOf(equalTo(200), equalTo(201)));
+                .put(vault(name) + apiVersion).then().statusCode(anyOf(equalTo(200), equalTo(201)));
     }
 
     private String assign(String scope, String role, String principalId) {
@@ -271,8 +275,18 @@ class KeyVaultDataRolesTest {
     }
 
     @Test
+    void aVaultCreatedFromApiVersion20260201WithoutTheSettingIsCheckedByRole() {
+        createVault("DefaultVault", null, "[" + policy(principal, null, "{\"secrets\": [\"all\"]}") + "]");
+        data().get("/DefaultVault-keyvault/secrets" + KV_API)
+                .then().statusCode(403)
+                .body("error.innererror.code", equalTo("ForbiddenByRbac"));
+        assign(vault("DefaultVault"), SECRETS_USER, principal);
+        data().get("/DefaultVault-keyvault/secrets" + KV_API).then().statusCode(200);
+    }
+
+    @Test
     void aVaultWithoutRbacAuthorizationRefusesACallerWithoutAnAccessPolicy() {
-        createVault("PolicyVault", null, "[]");
+        createVault("PolicyVault", null, "[]", "?api-version=2025-05-01");
         data().get("/PolicyVault-keyvault/secrets/s" + KV_API)
                 .then().statusCode(403)
                 .body("error.code", equalTo("Forbidden"))
