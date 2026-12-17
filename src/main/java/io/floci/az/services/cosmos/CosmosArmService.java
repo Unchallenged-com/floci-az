@@ -41,6 +41,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * The {@code Microsoft.DocumentDB} management plane: database accounts and their NoSQL (SQL API) databases and
@@ -534,7 +535,7 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
         return switch (scope.method()) {
             case "PUT" -> accepted(scope.req(), scope.account(), id, roles.putDefinition(id, customDefinition(scope)));
             case "GET" -> roles.definition(accountId, name).map(CosmosArmService::ok)
-                    .orElseGet(() -> notFound(scope.id(), CosmosDataRoles.DEFINITIONS));
+                    .orElseGet(() -> roleNotFound("Definition", name));
             case "DELETE" -> roles.deleteDefinition(id) ? accepted(scope.req(), scope.account(), id, SUCCEEDED)
                     : Response.noContent().build();
             default -> methodNotAllowed();
@@ -590,7 +591,7 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
         return switch (scope.method()) {
             case "PUT" -> putSqlRoleAssignment(scope, id);
             case "GET" -> roles.assignment(id).map(CosmosArmService::ok)
-                    .orElseGet(() -> notFound(scope.id(), CosmosDataRoles.ASSIGNMENTS));
+                    .orElseGet(() -> roleNotFound("Assignment", scope.name(1)));
             case "DELETE" -> roles.deleteAssignment(id) ? accepted(scope.req(), scope.account(), id, SUCCEEDED)
                     : Response.noContent().build();
             default -> methodNotAllowed();
@@ -854,7 +855,7 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
         return switch (scope.method()) {
             case "PUT" -> putDatabase(scope, name);
             case "GET" -> dataPlane.database(account, name).map(database -> ok(databaseBody(scope, database)))
-                    .orElseGet(() -> notFound(scope.id(), "sqlDatabases"));
+                    .orElseGet(() -> dataPlaneNotFound("/dbs/" + name));
             case "DELETE" -> {
                 if (dataPlane.database(account, name).isEmpty()) {
                     yield Response.noContent().build();
@@ -925,7 +926,7 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
             case "PUT" -> putContainer(scope, database, name);
             case "GET" -> dataPlane.container(account, database, name)
                     .map(container -> ok(containerBody(scope, database, container)))
-                    .orElseGet(() -> notFound(scope.id(), "containers"));
+                    .orElseGet(() -> dataPlaneNotFound("/dbs/" + database + "/colls/" + name));
             case "DELETE" -> {
                 if (dataPlane.container(account, database, name).isEmpty()) {
                     yield Response.noContent().build();
@@ -1326,6 +1327,39 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
         return ArmErrors.notFound("The Resource '" + CosmosArmSurface.NAMESPACE + "/" + type + "/" + id.name()
                 + "' under resource group '" + id.resourceGroup()
                 + "' was not found. For more details please go to https://aka.ms/ARMResourceNotFoundFix");
+    }
+
+    /**
+     * A missing SQL database or container, as 2026 recordings answer one: not ARM's envelope but
+     * {@code {"code": "NotFound", "message": ...}}, the data plane's NotFound wrapped twice and ending in
+     * {@code resourceLink}. The ids and replica in it name nothing.
+     */
+    private static Response dataPlaneNotFound(String resourceLink) {
+        String sdk = "RequestStats: , SDK: Microsoft.Azure.Documents.Common/2.14.0";
+        String replica = "/apps/" + UUID.randomUUID() + "/services/" + UUID.randomUUID() + "/partitions/"
+                + UUID.randomUUID() + "/replicas/" + (134_000_000_000_000_000L
+                + ThreadLocalRandom.current().nextLong(1_000_000_000_000_000L)) + "s";
+        String inner = "Message: {\\\"Errors\\\":[\\\"Resource Not Found. Learn more:"
+                + " https://aka.ms/cosmosdb-tsg-not-found\\\"]}\\r\\nActivityId: " + UUID.randomUUID()
+                + ", Request URI: " + replica + ", " + sdk;
+        return unwrappedNotFound("Message: {\"code\":\"NotFound\",\"message\":\"" + inner + "\"}, Request URI: "
+                + resourceLink + ", " + sdk);
+    }
+
+    /**
+     * A missing SQL role definition or assignment ({@code kind}), as a 2025 recording answers one:
+     * {@code {"code": "NotFound", "message": "Unable to find a SQL Role ... with ID [{id}]. ..."}}.
+     */
+    private static Response roleNotFound(String kind, String id) {
+        return unwrappedNotFound("Unable to find a SQL Role " + kind + " with ID [" + id + "].\r\nActivityId: "
+                + UUID.randomUUID() + ", Microsoft.Azure.Documents.Common/2.14.0");
+    }
+
+    private static Response unwrappedNotFound(String message) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("code", "NotFound");
+        body.put("message", message);
+        return Response.status(404).entity(body).type("application/json").build();
     }
 
     private static Response parentNotFound(ArmResourceId id, ArmResourceId parentId) {

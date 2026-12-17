@@ -32,6 +32,7 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 
 /**
  * The {@code Microsoft.DocumentDB} management plane at the api-version azurerm pins (2024-05-15). The bodies are the
@@ -650,6 +651,42 @@ class CosmosArmServiceTest {
         given().get(database("cosmos-del", "shop") + API).then().statusCode(404);
         given().delete(database("cosmos-del", "shop") + API).then().statusCode(204);
     }
+
+    @Test
+    void aMissingDatabaseOrContainerAnswersTheDataPlanesNotFound() {
+        // SqlResources_GetSqlDatabase and _GetSqlContainer on a missing one, as 2026 recordings answer them: no ARM
+        // error envelope, but the data plane's NotFound, wrapped twice, ending in the resource's link.
+        createAccount("cosmos-nf");
+        createDatabase("cosmos-nf", "shop");
+        accountGone(given().get(account("cosmos-nf-none") + API).then().statusCode(404));
+
+        String database = given().get(database("cosmos-nf", "stock") + API).then().statusCode(404)
+                .contentType(startsWith("application/json"))
+                .body("$", not(hasKey("error")))
+                .body("code", equalTo("NotFound"))
+                .extract().path("message");
+        assertTrue(DATA_PLANE_NOT_FOUND.matcher(database).matches(), database);
+        assertTrue(database.endsWith(", Request URI: /dbs/stock, RequestStats: , SDK: "
+                + "Microsoft.Azure.Documents.Common/2.14.0"), database);
+
+        String container = given().get(container("cosmos-nf", "shop", "orders") + API).then().statusCode(404)
+                .body("code", equalTo("NotFound")).extract().path("message");
+        assertTrue(DATA_PLANE_NOT_FOUND.matcher(container).matches(), container);
+        assertTrue(container.contains(", Request URI: /dbs/shop/colls/orders, RequestStats: "), container);
+    }
+
+    /** What a missing account answers: ARM's own envelope, as recorded. */
+    private static void accountGone(ValidatableResponse response) {
+        response.body("error.code", equalTo("ResourceNotFound"));
+    }
+
+    /** The recorded message, its ids and replica aside. */
+    private static final java.util.regex.Pattern DATA_PLANE_NOT_FOUND = java.util.regex.Pattern.compile(
+            "Message: \\{\"code\":\"NotFound\",\"message\":\"Message: \\{\\\\\"Errors\\\\\":\\[\\\\\"Resource Not"
+            + " Found\\. Learn more: https://aka\\.ms/cosmosdb-tsg-not-found\\\\\"\\]\\}\\\\r\\\\nActivityId: [0-9a-f-]{36},"
+            + " Request URI: /apps/[0-9a-f-]{36}/services/[0-9a-f-]{36}/partitions/[0-9a-f-]{36}/replicas/[0-9]+s,"
+            + " RequestStats: , SDK: Microsoft\\.Azure\\.Documents\\.Common/2\\.14\\.0\"\\}, Request URI: /dbs/[^,]+,"
+            + " RequestStats: , SDK: Microsoft\\.Azure\\.Documents\\.Common/2\\.14\\.0");
 
     // ── Throughput ───────────────────────────────────────────────────────────
 
