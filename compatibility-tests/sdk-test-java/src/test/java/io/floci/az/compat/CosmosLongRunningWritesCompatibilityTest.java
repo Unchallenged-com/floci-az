@@ -4,16 +4,30 @@ import com.azure.core.http.HttpClient;
 import com.azure.core.http.HttpPipelineBuilder;
 import com.azure.core.management.exception.ManagementException;
 import com.azure.resourcemanager.cosmos.fluent.CosmosDBManagementClient;
+import com.azure.resourcemanager.cosmos.fluent.models.DatabaseAccountGetResultsInner;
 import com.azure.resourcemanager.cosmos.fluent.models.DatabaseAccountListKeysResultInner;
+import com.azure.resourcemanager.cosmos.fluent.models.SqlContainerGetResultsInner;
+import com.azure.resourcemanager.cosmos.fluent.models.SqlDatabaseGetResultsInner;
 import com.azure.resourcemanager.cosmos.fluent.models.SqlRoleAssignmentGetResultsInner;
 import com.azure.resourcemanager.cosmos.fluent.models.SqlRoleDefinitionGetResultsInner;
 import com.azure.resourcemanager.cosmos.implementation.CosmosDBManagementClientBuilder;
+import com.azure.resourcemanager.cosmos.models.ContainerPartitionKey;
+import com.azure.resourcemanager.cosmos.models.CreateUpdateOptions;
+import com.azure.resourcemanager.cosmos.models.DatabaseAccountCreateUpdateParameters;
+import com.azure.resourcemanager.cosmos.models.DatabaseAccountUpdateParameters;
 import com.azure.resourcemanager.cosmos.models.DatabaseAccountRegenerateKeyParameters;
 import com.azure.resourcemanager.cosmos.models.KeyKind;
+import com.azure.resourcemanager.cosmos.models.Location;
 import com.azure.resourcemanager.cosmos.models.Permission;
 import com.azure.resourcemanager.cosmos.models.RoleDefinitionType;
 import com.azure.resourcemanager.cosmos.models.SqlRoleAssignmentCreateUpdateParameters;
+import com.azure.resourcemanager.cosmos.models.SqlContainerCreateUpdateParameters;
+import com.azure.resourcemanager.cosmos.models.SqlContainerResource;
+import com.azure.resourcemanager.cosmos.models.SqlDatabaseCreateUpdateParameters;
+import com.azure.resourcemanager.cosmos.models.SqlDatabaseResource;
 import com.azure.resourcemanager.cosmos.models.SqlRoleDefinitionCreateUpdateParameters;
+import com.azure.resourcemanager.cosmos.models.ThroughputSettingsResource;
+import com.azure.resourcemanager.cosmos.models.ThroughputSettingsUpdateParameters;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -24,6 +38,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse.BodyHandlers;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -32,8 +47,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The generated Cosmos DB management client drives the writes Azure runs as long-running operations, regenerating a
- * key and writing a custom data-plane role definition and an assignment to it, through its pollers to their result.
+ * The generated Cosmos DB management client drives the writes Azure runs as long-running operations (an account, a
+ * database, a container and their throughput, a key regeneration, a custom data-plane role definition and an
+ * assignment to it) through its pollers to their result.
  * The poll interval is shortened, as the emulator's operations have already succeeded.
  */
 @DisplayName("Cosmos DB: long-running management writes through the management SDK")
@@ -83,6 +99,41 @@ class CosmosLongRunningWritesCompatibilityTest {
                 "application/json").PUT(HttpRequest.BodyPublishers.ofString(body)).build(),
                 BodyHandlers.discarding()).statusCode();
         assertTrue(status == 200 || status == 201, path + ": " + status);
+    }
+
+    @Test
+    @DisplayName("an account, a database, a container and throughput are written, read and deleted")
+    void accountDatabaseContainerAndThroughputAreWrittenAndDeleted() {
+        String name = "cosmos-lro-sdk-" + SUFFIX;
+        DatabaseAccountGetResultsInner account = client.getDatabaseAccounts().createOrUpdate(RG, name,
+                new DatabaseAccountCreateUpdateParameters().withLocation("eastus")
+                        .withLocations(List.of(new Location().withLocationName("eastus").withFailoverPriority(0))));
+        assertEquals(name, account.name());
+        assertEquals("Succeeded", account.provisioningState());
+        DatabaseAccountGetResultsInner updated = client.getDatabaseAccounts().update(RG, name,
+                new DatabaseAccountUpdateParameters().withTags(Map.of("env", "test")));
+        assertEquals(Map.of("env", "test"), updated.tags());
+
+        SqlDatabaseGetResultsInner database = client.getSqlResources().createUpdateSqlDatabase(RG, name, "shop",
+                new SqlDatabaseCreateUpdateParameters().withResource(new SqlDatabaseResource().withId("shop"))
+                        .withOptions(new CreateUpdateOptions()));
+        assertEquals("shop", database.resource().id());
+        SqlContainerGetResultsInner container = client.getSqlResources().createUpdateSqlContainer(RG, name, "shop",
+                "orders", new SqlContainerCreateUpdateParameters().withResource(new SqlContainerResource()
+                        .withId("orders").withPartitionKey(new ContainerPartitionKey().withPaths(List.of("/pk"))))
+                        .withOptions(new CreateUpdateOptions().withThroughput(400)));
+        assertEquals("orders", container.resource().id());
+        assertEquals(Integer.valueOf(600), client.getSqlResources().updateSqlContainerThroughput(RG, name, "shop", "orders",
+                new ThroughputSettingsUpdateParameters().withResource(new ThroughputSettingsResource()
+                        .withThroughput(600))).resource().throughput());
+
+        client.getSqlResources().deleteSqlContainer(RG, name, "shop", "orders");
+        client.getSqlResources().deleteSqlDatabase(RG, name, "shop");
+        assertEquals(404, assertThrows(ManagementException.class,
+                () -> client.getSqlResources().getSqlDatabase(RG, name, "shop")).getResponse().getStatusCode());
+        client.getDatabaseAccounts().delete(RG, name);
+        assertEquals(404, assertThrows(ManagementException.class,
+                () -> client.getDatabaseAccounts().getByResourceGroup(RG, name)).getResponse().getStatusCode());
     }
 
     @Test

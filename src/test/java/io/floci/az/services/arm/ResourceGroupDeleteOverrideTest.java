@@ -240,7 +240,7 @@ class ResourceGroupDeleteOverrideTest {
         json("{\"location\":\"eastus\",\"properties\":{\"databaseAccountOfferType\":\"Standard\"}}")
             .when().put(account + cosmosApi).then().statusCode(200);
         json("{\"properties\":{\"resource\":{\"id\":\"shop\"}}}")
-            .when().put(account + "/sqlDatabases/shop" + cosmosApi).then().statusCode(200);
+            .when().put(account + "/sqlDatabases/shop" + cosmosApi).then().statusCode(202);
         given().when().get("/cascade-cosmos-cosmos/dbs/shop").then().statusCode(200);
 
         given().when().get(group("rg-cosmos") + "/resources" + API)

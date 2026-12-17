@@ -72,7 +72,7 @@ class CosmosArmCompatibilityTest {
 
     @Test
     @Order(1)
-    @DisplayName("an account is created through ARM as azurerm creates it, and reads Succeeded")
+    @DisplayName("an account is created through ARM as azurerm creates it, and reads Creating")
     void createAccount() throws Exception {
         HttpResponse<String> created = put(accountUrl(""),
                 "{\"location\": \"eastus\", \"kind\": \"GlobalDocumentDB\", \"properties\": {"
@@ -81,7 +81,7 @@ class CosmosArmCompatibilityTest {
                         + " \"locations\": [{\"locationName\": \"eastus\", \"failoverPriority\": 0}]}}");
         assertEquals(200, created.statusCode(), created.body());
         JsonNode body = mapper.readTree(created.body());
-        assertEquals("Succeeded", body.path("properties").path("provisioningState").asText());
+        assertEquals("Creating", body.path("properties").path("provisioningState").asText());
         assertTrue(body.path("properties").path("documentEndpoint").asText().endsWith("/" + ACCOUNT + "-cosmos/"),
                 created.body());
 
@@ -97,11 +97,11 @@ class CosmosArmCompatibilityTest {
     void theSdkUsesAContainerCreatedThroughArm() throws Exception {
         HttpResponse<String> database = put(accountUrl("/sqlDatabases/" + DATABASE),
                 "{\"properties\": {\"resource\": {\"id\": \"" + DATABASE + "\"}, \"options\": {}}}");
-        assertEquals(200, database.statusCode(), database.body());
+        assertEquals(202, database.statusCode(), database.body());
         HttpResponse<String> container = put(accountUrl("/sqlDatabases/" + DATABASE + "/containers/" + CONTAINER),
                 "{\"properties\": {\"resource\": {\"id\": \"" + CONTAINER + "\", \"partitionKey\":"
                         + " {\"paths\": [\"/category\"], \"kind\": \"Hash\"}}, \"options\": {\"throughput\": 400}}}");
-        assertEquals(200, container.statusCode(), container.body());
+        assertEquals(202, container.statusCode(), container.body());
 
         CosmosContainer items = client.getDatabase(DATABASE).getContainer(CONTAINER);
         CosmosContainerProperties properties = items.read().getProperties();
@@ -135,7 +135,7 @@ class CosmosArmCompatibilityTest {
     @Order(4)
     @DisplayName("deleting the database through ARM removes it from the SDK's view")
     void deletingTheDatabaseThroughArm() throws Exception {
-        assertEquals(204, delete(accountUrl("/sqlDatabases/" + DATABASE)).statusCode());
+        assertEquals(202, delete(accountUrl("/sqlDatabases/" + DATABASE)).statusCode());
         boolean listed = client.readAllDatabases().stream().anyMatch(db -> DATABASE.equals(db.getId()));
         assertFalse(listed, "the database deleted through ARM is gone from the data plane");
     }

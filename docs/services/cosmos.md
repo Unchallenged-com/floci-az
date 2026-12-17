@@ -98,13 +98,21 @@ and `items` are two containers, each with its own options and throughput.
 
 How it departs from Azure:
 
-- Every write finishes before the response. Account, database, container and throughput writes answer with a body
-  that already reads `Succeeded` and no polling header. `regenerateKey` and the role definition and assignment writes
-  answer as recordings of 2025 and 2026 show them: `202` with `{"status": "Enqueued"}`, an `Azure-AsyncOperation`
-  header (`/subscriptions/{sub}/providers/Microsoft.DocumentDB/locations/{location}/operationsStatus/{id}`), which
-  reads `{"status": "Succeeded"}`, and a `Location` header (`{resource or action}/operationResults/{id}`), which
-  reads `{"status": "Succeeded"}`, or, for a PUT, the resource written (the final state of the REST spec, not
-  recorded). An operation is kept in memory, the newest 1024; an unknown one is `404`.
+- Every write is a long-running operation, answered as recordings of 2025 and 2026 show it, but finished before the
+  response, so its status reads `{"status": "Succeeded"}` at once (Azure answers `Dequeued` first):
+  - An account PUT or PATCH answers `200` with the account `Creating` (a new one) or `Updating`; its result is the
+    account as written, `Succeeded`.
+  - An account DELETE, and the database, container, throughput, `regenerateKey`, role definition and assignment
+    writes, answer `202` with `{"status": "Enqueued"}`.
+  - Each carries an `Azure-AsyncOperation` header
+    (`/subscriptions/{sub}/providers/Microsoft.DocumentDB/locations/{location}/operationsStatus/{id}`) and a
+    `Location` header for its result, `{resource or action}/operationResults/{id}`, or for an account DELETE
+    `.../locations/{location}/operationResults/{id}`.
+  - The result of a PUT is the resource written (the final state of the REST spec, not recorded); of a database or
+    container DELETE, `204`; of an account DELETE, `200` with no body; of `regenerateKey` and a role DELETE,
+    `{"status": "Succeeded"}`.
+  - Deleting what is not there answers `204`. An operation is kept in memory, the newest 1024; an unknown one is
+    `404`.
 - An account's primary key starts as the well-known emulator key
   (`C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==`); its secondary and
   read-only keys are random. `regenerateKey` replaces the key before it answers. The data plane checks the keys
