@@ -217,7 +217,7 @@ public class AppConfigArmService implements StoreIndexSource, GlobalNameSource, 
         }
         ArmResourceStore.Written<Map<String, Object>> written = stores.createOrUpdate(id, existing -> {
             Map<String, Object> store = new LinkedHashMap<>();
-            store.put("id", existing.map(AppConfigArmService::idOf).orElse(id.id()));
+            store.put("id", existing.map(AppConfigArmService::idOf).orElse(provisionedId(id)));
             store.put("name", existing.map(stored -> stored.get("name")).orElse(id.name()));
             store.put("location", location);
             store.put("sku", sku(body.get("sku")));
@@ -241,8 +241,11 @@ public class AppConfigArmService implements StoreIndexSource, GlobalNameSource, 
             return store;
         });
         LOG.infov("ARM: {0} App Configuration store {1}", written.created() ? "created" : "updated", id.id());
-        return Response.status(written.created() ? 201 : 200).entity(storeBody(req, written.stored().value()))
-                .type("application/json").build();
+        Map<String, Object> answer = storeBody(req, written.stored().value());
+        if (written.created()) {
+            answer.put("id", id.id());
+        }
+        return Response.status(written.created() ? 201 : 200).entity(answer).type("application/json").build();
     }
 
     /** {@code ConfigurationStores_Update}: tags and sku replace the store's; properties merge key by key. */
@@ -309,7 +312,9 @@ public class AppConfigArmService implements StoreIndexSource, GlobalNameSource, 
         deletedStores.delete(own.id());
         dataPlane.restoreAccount(dataPlaneAccount(String.valueOf(store.get("name"))));
         LOG.infov("ARM: recovered App Configuration store {0}", id.id());
-        return Response.status(201).entity(storeBody(req, store)).type("application/json").build();
+        Map<String, Object> answer = storeBody(req, store);
+        answer.put("id", id.id());
+        return Response.status(201).entity(answer).type("application/json").build();
     }
 
     // ── Deleted stores ───────────────────────────────────────────────────────
@@ -361,7 +366,8 @@ public class AppConfigArmService implements StoreIndexSource, GlobalNameSource, 
         properties.put("purgeProtectionEnabled", Boolean.TRUE.equals(settings.get("enablePurgeProtection")));
 
         Map<String, Object> record = new LinkedHashMap<>();
-        record.put("id", deletedStoreId(req, deleted.id().subscriptionId(), location, name).id());
+        record.put("id", deletedStoreId(req, deleted.id().subscriptionId(), location, name.toLowerCase(Locale.ROOT))
+                .id());
         record.put("name", name);
         record.put("type", DELETED_TYPE);
         record.put("properties", properties);
@@ -434,6 +440,15 @@ public class AppConfigArmService implements StoreIndexSource, GlobalNameSource, 
                         .toInstant().isBefore(now))) {
             dataPlane.dropSetAsideAccount(dataPlaneAccount(String.valueOf(expired.value().get("name"))));
         }
+    }
+
+    /**
+     * A store's id as Azure answers it once the store is provisioned: its name lowercase, its {@code name} as created,
+     * as Azure CLI's recorded reads show. The {@code 201} of a create, and of a recover, still answers the id the
+     * request named, as recorded.
+     */
+    private static String provisionedId(ArmResourceId id) {
+        return id.id().substring(0, id.id().length() - id.name().length()) + id.name().toLowerCase(Locale.ROOT);
     }
 
     private static String originalId(Map<String, Object> record) {
