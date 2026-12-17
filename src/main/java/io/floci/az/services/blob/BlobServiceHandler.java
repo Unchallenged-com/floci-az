@@ -16,6 +16,7 @@ import io.floci.az.core.XmlParser;
 import io.floci.az.core.XmlUtils;
 import io.floci.az.core.auth.AuthPipeline;
 import io.floci.az.core.auth.AuthenticationFailed;
+import io.floci.az.core.auth.BearerClaims;
 import io.floci.az.core.auth.StorageAccessRefusal;
 import io.floci.az.core.auth.StorageSasAuthorization;
 import io.floci.az.core.auth.StorageSasToken;
@@ -64,6 +65,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -230,7 +232,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         String gatedPath = resolvedPath == null ? path : resolvedPath;
         Optional<Response> refusal = accessGate.refusal(request, gatedPath,
                 container -> publicAccessLevel(request.accountName(), container),
-                () -> isHierarchicalNamespaceEnabled(request.accountName()));
+                namespace(request.accountName()));
         Response response;
         if (request.authContext() != null && !request.authContext().isValid()) {
             response = AuthenticationFailed.xml(request.authContext().failureDetail());
@@ -991,6 +993,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                         .toXmlResponse(Response.Status.CONFLICT.getStatusCode());
             }
             StoredObject container = newContainerRecord(publicAccess, userMetadata);
+            if (credentialed(request) && isHierarchicalNamespaceEnabled(request.accountName())) {
+                recordCreation(container.metadata(), request, request.accountName(), containerName, "", true);
+            }
             store.put(key, container);
             return Response.status(Response.Status.CREATED)
                     .header("Last-Modified", RFC1123_DATE_TIME.format(container.lastModified()))
@@ -1245,6 +1250,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 }
                 metadata.put("Name", blobName);
                 metadata.put(CREATION_TIME_KEY, createdOn(existing).toString());
+                keepOrRecordOwnership(metadata, request, existing, containerName, blobName);
                 metadata.putAll(readUserMetadata(request));
                 Response tagFailure = applyRequestTags(request, metadata);
                 if (tagFailure != null) {
@@ -1384,6 +1390,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             metadata.put("Content-MD5", contentMd5);
             metadata.put("Name", blobName);
             metadata.put(CREATION_TIME_KEY, createdOn(existing).toString());
+            keepOrRecordOwnership(metadata, request, existing, containerName, blobName);
             Map<String, String> requestMetadata = readUserMetadata(request);
             if (requestMetadata.isEmpty()) {
                 source.metadata().forEach((key, value) -> {
@@ -1523,6 +1530,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             }
             destMeta.put("Name", blobName);
             destMeta.put(CREATION_TIME_KEY, createdOn(existing).toString());
+            keepOrRecordOwnership(destMeta, request, existing, containerName, blobName);
             // Tags are the request's, as Azurite sets them; Copy Blob From URL may keep the source's instead.
             boolean copySourceTags = "true".equalsIgnoreCase(request.headers().getHeaderString("x-ms-requires-sync"))
                     && "COPY".equalsIgnoreCase(request.headers().getHeaderString("x-ms-copy-source-tag-option"));
@@ -2034,6 +2042,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             }
             Instant now = Instant.now();
             Map<String, String> metadata = defaultDataLakeMetadata("", true, null);
+            recordCreation(metadata, request, request.accountName(), filesystem, "", true);
             metadata.put(DATALAKE_FILESYSTEM_PROPERTIES_KEY,
                     headerOrEmpty(request, "x-ms-properties"));
             metadata.put(CREATION_TIME_KEY, now.toString());
@@ -2205,7 +2214,13 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             }
 
             Optional<StoredObject> existing = store.get(key);
+            if (isHierarchicalNamespaceEnabled(request.accountName())) {
+                createMissingDataLakeParents(request, filesystem, path);
+            }
             Map<String, String> metadata = defaultDataLakeMetadata(path, directory, request);
+            if (existing.isEmpty()) {
+                recordCreation(metadata, request, request.accountName(), filesystem, path, directory);
+            }
             metadata.put(CREATION_TIME_KEY, createdOn(existing).toString());
             if (existing.isPresent()) {
                 // Conditional overwrite replaces file content but keeps path identity and user
@@ -2238,9 +2253,6 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             if (customerProvidedKeySha256 != null) {
                 metadata.put(CUSTOMER_PROVIDED_KEY_SHA256, customerProvidedKeySha256);
             }
-            if (isHierarchicalNamespaceEnabled(request.accountName())) {
-                createMissingDataLakeParents(request.accountName(), filesystem, path);
-            }
             String etag = etags.next();
             Instant now = Instant.now();
             store.put(key, new StoredObject(path, new byte[0], metadata, now, etag));
@@ -2262,13 +2274,15 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
      * {@code create()} must create missing parents and sends only Create Path, so it relies on the
      * service doing so. Existing parents are left as they are.
      */
-    private void createMissingDataLakeParents(String account, String filesystem, String path) {
+    private void createMissingDataLakeParents(AzureRequest request, String filesystem, String path) {
+        String account = request.accountName();
         for (int slash = path.indexOf('/'); slash > 0; slash = path.indexOf('/', slash + 1)) {
             String parent = path.substring(0, slash);
             String parentKey = objKey(account, filesystem, parent);
             if (store.get(parentKey).isEmpty()) {
                 Instant now = Instant.now();
                 Map<String, String> metadata = defaultDataLakeMetadata(parent, true, null);
+                recordCreation(metadata, request, account, filesystem, parent, true);
                 metadata.put(CREATION_TIME_KEY, now.toString());
                 metadata.put("BlobType", "BlockBlob");
                 store.put(parentKey, new StoredObject(parent, new byte[0], metadata, now, etags.next()));
@@ -2535,6 +2549,140 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 Instant.now(), etag);
         store.put(objKey(account, filesystem, normalized), marker);
         return marker;
+    }
+
+    /**
+     * The owner Learn's "Access control lists (ACLs) in Azure Data Lake Storage" gives a path a request creates: "The
+     * user who creates the item is automatically the owning user of the item", the token's principal for a Bearer
+     * request; "If you create a container, file, or directory by using Shared Key, an Account SAS, or a Service SAS,
+     * the owner and owning group are set to $superuser"; for a user delegation SAS, the object id of its
+     * {@code saoid} or {@code suoid}, else its {@code skoid} (Learn's "Create a user delegation SAS"). A request with
+     * no credential, which only the emulator's default mode serves, keeps the default owner.
+     */
+    private static String creator(AzureRequest request) {
+        AuthContext auth = request.authContext();
+        if (!credentialed(request)) {
+            return DATALAKE_OWNER;
+        }
+        if (auth.type() == AuthType.BEARER) {
+            String oid = BearerClaims.parse(request.headers().getHeaderString("Authorization")).oid();
+            return oid == null || oid.isBlank() ? DATALAKE_OWNER : oid;
+        }
+        Optional<StorageSasToken> sas = auth.type() == AuthType.SAS ? auth.storageSas() : Optional.empty();
+        if (sas.isPresent() && sas.get().isUserDelegation()) {
+            StorageSasToken token = sas.get();
+            return Objects.requireNonNullElse(token.preauthorizedAgentObjectId(),
+                    Objects.requireNonNullElse(token.agentObjectId(), token.signedObjectId()));
+        }
+        return DataLakeAcl.SUPERUSER;
+    }
+
+    /** Whether the request carries a credential, so that what it creates has an owner other than the default. */
+    private static boolean credentialed(AzureRequest request) {
+        AuthContext auth = request.authContext();
+        return auth != null && auth.type() != AuthType.ANONYMOUS;
+    }
+
+    /**
+     * Records who owns a path {@code request} creates on a hierarchical namespace account: its {@link #creator}, and
+     * as owning group the creator for a filesystem's root and the parent's owning group for any other path (Learn,
+     * "Assigning the owning group for a new file or directory"). Under a parent with a default ACL, the path takes
+     * the access ACL, and a directory also the default ACL, that it gives ({@link DataLakeAcl#inherited}).
+     */
+    private void recordCreation(Map<String, String> metadata, AzureRequest request, String account,
+                                String filesystem, String path, boolean directory) {
+        String owner = creator(request);
+        metadata.put(DATALAKE_OWNER_KEY, owner);
+        if (path.isEmpty()) {
+            metadata.put(DATALAKE_GROUP_KEY, owner);
+            return;
+        }
+        int slash = path.lastIndexOf('/');
+        DataLakePathState parent = resolveDataLakePath(account, filesystem, slash < 0 ? "" : path.substring(0, slash));
+        if (parent == null) {
+            return;
+        }
+        Map<String, String> parentMetadata = parent.object().metadata();
+        metadata.put(DATALAKE_GROUP_KEY, parentMetadata.getOrDefault(DATALAKE_GROUP_KEY, DATALAKE_GROUP));
+        String requested = request.headers().getHeaderString("x-ms-permissions");
+        String mode = requested == null || requested.isBlank()
+                ? null : normalizeDataLakePermissions(requested, null, directory);
+        String inherited = DataLakeAcl.parse(parentMetadata.get(DATALAKE_ACL_KEY)).inherited(directory, mode);
+        if (inherited != null) {
+            metadata.put(DATALAKE_ACL_KEY, inherited);
+            String permissions = permissionsFromAcl(inherited, directory);
+            metadata.put(DATALAKE_PERMISSIONS_KEY, isExtendedAcl(inherited) ? permissions + "+" : permissions);
+        }
+    }
+
+    /**
+     * On a hierarchical namespace account, a blob written through the Blob endpoint keeps the owner, group,
+     * permissions and ACL of the path it replaces, or records those of a new one ({@link #recordCreation}).
+     */
+    private void keepOrRecordOwnership(Map<String, String> metadata, AzureRequest request,
+                                       Optional<StoredObject> existing, String container, String blob) {
+        if (!isHierarchicalNamespaceEnabled(request.accountName())) {
+            return;
+        }
+        if (existing.isEmpty()) {
+            if (credentialed(request)) {
+                recordCreation(metadata, request, request.accountName(), container, blob, false);
+            }
+            return;
+        }
+        for (String key : List.of(DATALAKE_OWNER_KEY, DATALAKE_GROUP_KEY, DATALAKE_PERMISSIONS_KEY, DATALAKE_ACL_KEY)) {
+            copyIfPresent(existing.get().metadata(), metadata, key);
+        }
+    }
+
+    /** The account's paths, as the access gate checks them ({@link DataLakeAclChecks}). */
+    private DataLakeNamespace namespace(String account) {
+        return new DataLakeNamespace() {
+            @Override
+            public boolean hierarchical() {
+                return isHierarchicalNamespaceEnabled(account);
+            }
+
+            @Override
+            public Optional<Path> path(String filesystem, String path) {
+                DataLakePathState state = resolveDataLakePath(account, filesystem, path);
+                if (state == null) {
+                    return Optional.empty();
+                }
+                Map<String, String> metadata = state.object().metadata();
+                boolean directory = state.directory();
+                return Optional.of(new Path(directory,
+                        metadata.getOrDefault(DATALAKE_OWNER_KEY, DATALAKE_OWNER),
+                        metadata.getOrDefault(DATALAKE_GROUP_KEY, DATALAKE_GROUP),
+                        metadata.getOrDefault(DATALAKE_PERMISSIONS_KEY,
+                                directory ? DATALAKE_DIRECTORY_PERMISSIONS : DATALAKE_FILE_PERMISSIONS),
+                        metadata.getOrDefault(DATALAKE_ACL_KEY,
+                                directory ? DATALAKE_DEFAULT_DIRECTORY_ACL : DATALAKE_DEFAULT_FILE_ACL)));
+            }
+
+            @Override
+            public List<String> directoriesUnder(String filesystem, String path) {
+                String prefix = objKey(account, filesystem, path) + "/";
+                Set<String> directories = new TreeSet<>();
+                for (StoredObject object : store.scan(key -> key.startsWith(prefix))) {
+                    if (isDataLakeInternalStoredObject(object)) {
+                        continue;
+                    }
+                    String name = object.metadata().getOrDefault("Name", object.key());
+                    if (!name.startsWith(path + "/")) {
+                        continue;
+                    }
+                    if ("directory".equals(object.metadata().get(DATALAKE_RESOURCE_TYPE_KEY))) {
+                        directories.add(name);
+                    }
+                    for (int slash = name.indexOf('/', path.length() + 1); slash > 0;
+                            slash = name.indexOf('/', slash + 1)) {
+                        directories.add(name.substring(0, slash));
+                    }
+                }
+                return List.copyOf(directories);
+            }
+        };
     }
 
     private static Map<String, String> defaultDataLakeMetadata(
@@ -3950,7 +4098,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         }
         return accessGate.refusal(subRequest, path,
                 container -> publicAccessLevel(subRequest.accountName(), container),
-                () -> isHierarchicalNamespaceEnabled(subRequest.accountName()));
+                namespace(subRequest.accountName()));
     }
 
     private Response snapshotBlob(AzureRequest request, String containerName, String blobName) {
@@ -5135,6 +5283,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 addBlobHttpProperties(request, metadata, false);
                 metadata.put("Name", blobName);
                 metadata.put(CREATION_TIME_KEY, createdOn(existing).toString());
+                keepOrRecordOwnership(metadata, request, existing, containerName, blobName);
                 // Persist committed block list for future GetBlockList calls
                 metadata.put("CommittedBlocks", String.join("|", committedMeta));
                 metadata.putAll(readUserMetadata(request));
