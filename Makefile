@@ -88,8 +88,8 @@ SUITE_ENV_JAVA_PUBLISHED = $(SUITE_ENV_JAVA) \
 	-e MAVEN_ARGS=-Dtest=ServiceBusCompatibilityTest,ServiceBusLazyStartTest,ServiceBusRuleCompatibilityTest,ServiceBusSessionExpiryCompatibilityTest,ServiceBusTopicManagementCompatibilityTest,EventHubCompatibilityTest,EventHubNamespaceManagementTest,EventHubSdkCompatibilityTest,EventHubStreamCompatibilityTest
 # The App Configuration SDK test that needs strict-app-config-keys only.
 SUITE_ENV_JAVA_STRICT_APP_CONFIG = -e MAVEN_ARGS=-Dtest=AppConfigStrictCompatibilityTest
-# The App Configuration SDK test that needs strict-data-roles only.
-SUITE_ENV_JAVA_STRICT_DATA_ROLES = -e MAVEN_ARGS=-Dtest=AppConfigDataRolesCompatibilityTest
+# The App Configuration and Cosmos DB SDK tests that need strict-data-roles only.
+SUITE_ENV_JAVA_STRICT_DATA_ROLES = -e MAVEN_ARGS=-Dtest=AppConfigDataRolesCompatibilityTest,CosmosDataRolesCompatibilityTest
 SUITE_ENV_NODE   = $(POD_IDENTITY_ENV) \
 	-e SERVICEBUS_HOST=floci-az-servicebus-default \
 	-e SERVICEBUS_AMQP_PORT=5672 \
@@ -123,9 +123,11 @@ PYTHON_STRICT_EMULATOR_ENV = -e FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_ACCESS=
 # The tests that need strict-app-config-keys get an emulator of their own: strict keys on a shared emulator would
 # refuse the unsigned App Configuration requests other tests make.
 APP_CONFIG_STRICT_EMULATOR_ENV = -e FLOCI_AZ_PARITY_OVERRIDES_STRICT_APP_CONFIG_KEYS=true
-# Data roles are checked only on top of strict-app-config-keys. Their own emulator: with data roles on, the Entra
-# requests of AppConfigStrictCompatibilityTest, whose principal holds no data role, would be refused.
+# Data roles are checked only on top of strict-app-config-keys, and Cosmos DB's on top of strict-cosmos-keys. Their own
+# emulator: with data roles on, the Entra requests of AppConfigStrictCompatibilityTest, whose principal holds no data
+# role, would be refused.
 DATA_ROLES_EMULATOR_ENV = $(APP_CONFIG_STRICT_EMULATOR_ENV) \
+	-e FLOCI_AZ_PARITY_OVERRIDES_STRICT_COSMOS_KEYS=true \
 	-e FLOCI_AZ_PARITY_OVERRIDES_STRICT_DATA_ROLES=true
 # azurerm4-servicebus.bats calls the container web app on its hostname, so the terraform emulator runs App Service sites.
 APP_SERVICE_EMULATOR_ENV = -e FLOCI_AZ_SERVICES_APP_SERVICE_MOCKED=false
@@ -348,7 +350,7 @@ test-java-strict-app-config-compat:
 	$(call COMPAT_SESSION,java,java-strict-app-config,$(SUITE_ENV_JAVA_STRICT_APP_CONFIG),,,$(APP_CONFIG_STRICT_EMULATOR_ENV))
 
 test-java-strict-data-roles-compat:
-	@echo "==> Java SDK App Configuration data roles tests (Docker)"
+	@echo "==> Java SDK App Configuration and Cosmos DB data roles tests (Docker)"
 	$(call COMPAT_SESSION,java,java-strict-data-roles,$(SUITE_ENV_JAVA_STRICT_DATA_ROLES),,,$(DATA_ROLES_EMULATOR_ENV))
 
 test-node-compat:
