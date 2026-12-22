@@ -20,8 +20,8 @@ the **Log Analytics query API** (read them back with a subset of KQL), all in-pr
 - **Data Collection Endpoints (DCE)**: `Microsoft.Insights/dataCollectionEndpoints` CreateOrUpdate,
   Get, Delete, List in a resource group or across the subscription; the returned `logsIngestion.endpoint` points back at the emulator base URL
 - **Data Collection Rules (DCR)**: `Microsoft.Insights/dataCollectionRules` CreateOrUpdate, Get,
-  Delete, List in a resource group or across the subscription; an `immutableId` is generated when not supplied, kept across
-  redeploys, and used to route ingestion
+  Delete, List in a resource group or across the subscription; an `immutableId` is generated on create, a sent one ignored as
+  Azure documents it read-only, kept across redeploys, and used to route ingestion
 - **Application Insights components**: `Microsoft.Insights/components` CreateOrUpdate, Get, UpdateTags (PATCH),
   Delete, and List in a resource group or across the subscription. A component is an ARM document with no telemetry
   behind it: a PUT keeps the `kind`, `tags` and properties it sends (with the API's defaults for `Application_Type`,
@@ -412,7 +412,8 @@ restarts in `persistent`/`hybrid`/`wal` modes.
   when `parity-overrides.resource-group-delete` makes the group delete cascade, is listed by `deletedWorkspaces` (at
   subscription and resource-group scope) and no longer answers queries (`404 WorkspaceNotFoundError`) or ingestion. A `PUT` on the same id recovers
   it with the same `customerId`, so its shared keys and its ingested records come back. `force=true` removes the
-  workspace and frees its name, which is what `azd down --purge` sends. A workspace of the same name in another
+  workspace and its ingested records and frees its name, which is what `azd down --purge` sends; a deleted workspace
+  not recovered within the 14 days loses its records the same way. A workspace of the same name in another
   location of the group is not refused while the deleted one is kept.
 - **KQL is a subset.** `summarize`, `extend`, `join`, `order by`, `parse`, scalar functions, and
   aggregations are not implemented: only `where` / `project` / `take` / `limit` plus `timespan`

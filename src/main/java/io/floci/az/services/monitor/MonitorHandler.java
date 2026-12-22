@@ -467,7 +467,9 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
                         workspaceIndex().remove(customerId);
                         store.delete(LEGACY_WORKSPACE_LOOKUP + customerId);
                     }
-                    if (!force) {
+                    if (force) {
+                        deleteRows(customerId);
+                    } else {
                         deletedWorkspaces.put(new DeletedWorkspace(deletedWorkspaceId(id).id(), Instant.now(),
                             workspace));
                         LOG.infov("Monitor: workspace {0} is soft-deleted", workspace.name());
@@ -515,9 +517,26 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
         return recovered;
     }
 
-    private void dropExpiredDeletedWorkspaces() {
+    /**
+     * Ends the deleted workspaces whose retention is over, with their rows: past it the workspace "can't be recovered",
+     * as after a permanent deletion, which loses "the workspace and its data".
+     */
+    private synchronized void dropExpiredDeletedWorkspaces() {
         Instant cutoff = Instant.now().minus(SOFT_DELETE_RETENTION);
-        deletedWorkspaces.deleteIf(deleted -> deleted.deletedAt().isBefore(cutoff));
+        deletedWorkspaces.deleteIf(deleted -> deleted.deletedAt().isBefore(cutoff))
+            .forEach(expired -> deleteRows(expired.value().workspace().property("customerId")));
+    }
+
+    /** Deletes the ingested rows kept under {@code customerId}, {@code {customerId}/{stream}/{time}/{uuid}}. */
+    private void deleteRows(String customerId) {
+        if (isBlank(customerId)) {
+            return;
+        }
+        String prefix = customerId + "/";
+        store.keys().stream()
+            .filter(key -> key.startsWith(prefix) && key.split("/").length >= 4)
+            .toList()
+            .forEach(store::delete);
     }
 
     /** The workspace's shared keys, derived from its customer id so they hold for the workspace's life. */
@@ -783,12 +802,11 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
             MonitorResource dcr;
             synchronized (this) {
                 dcr = rules.createOrUpdate(id, existing -> {
-                    // immutableId is read-only, and the ingestion URL carries it: a redeploy keeps it
+                    // immutableId is read-only: Azure generates it, so one the request sends is ignored, and a
+                    // redeploy keeps the one the ingestion URL already carries
                     String immutableId = existing.map(rule -> rule.property("immutableId"))
-                        .orElse(props.get("immutableId") instanceof String text ? text : null);
-                    if (isBlank(immutableId)) {
-                        immutableId = "dcr-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
-                    }
+                        .filter(existingId -> !isBlank(existingId))
+                        .orElseGet(() -> "dcr-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
                     Map<String, Object> newProps = new LinkedHashMap<>(props);
                     newProps.put("provisioningState", "Succeeded");
                     newProps.put("immutableId", immutableId);
