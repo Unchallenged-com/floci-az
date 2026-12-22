@@ -1,7 +1,7 @@
 .PHONY: build run run-docker stop stop-docker require-emulator \
         compat-network compat-build compat-run compat-stop compat-python-image compat-java-image compat-dotnet-image compat-node-image compat-cpp-image compat-terraform-image compat-opentofu-image compat-azcli-image \
         run-cosmos-mongo run-cosmos-postgresql run-cosmos-cassandra run-cosmos-gremlin run-cosmos-table run-cosmos-nosql run-sql \
-        test test-python-compat test-python-compat-local test-java-compat test-python-strict-compat test-java-published-compat test-java-compat-local test-dotnet-compat test-node-compat test-node-compat-local test-cpp-compat test-servicebus-compat \
+        test test-python-compat test-python-compat-local test-java-compat test-python-strict-compat test-python-strict-app-config-compat test-java-published-compat test-java-strict-app-config-compat test-java-compat-local test-dotnet-compat test-node-compat test-node-compat-local test-cpp-compat test-servicebus-compat \
         test-blob test-blob-local test-blob-python test-blob-python-local test-blob-java test-blob-java-local test-blob-node test-blob-node-local \
         test-entra-node test-entra-node-local \
         test-search-python test-search-java test-search-node test-search-dotnet \
@@ -75,6 +75,8 @@ SUITE_ENV_PYTHON = $(POD_IDENTITY_ENV) \
 	-e IOTHUB_MQTT_HOST=floci-az
 # The strict-storage-access tests only (pytest reads PYTEST_ADDOPTS on top of the image's entrypoint).
 SUITE_ENV_PYTHON_STRICT = -e PYTEST_ADDOPTS=-mstrict_storage_access
+# The strict-app-config-keys tests only.
+SUITE_ENV_PYTHON_STRICT_APP_CONFIG = -e PYTEST_ADDOPTS=-mstrict_app_config_keys
 SUITE_ENV_JAVA   = $(POD_IDENTITY_ENV) \
 	--add-host devstoreaccount1.dfs.core.windows.net:127.0.0.1 \
 	-e FLOCI_AZ_ABFS_LOOPBACK=true \
@@ -84,6 +86,8 @@ SUITE_ENV_JAVA   = $(POD_IDENTITY_ENV) \
 # The messaging tests only (Maven 3.9 appends MAVEN_ARGS to the image's mvn test).
 SUITE_ENV_JAVA_PUBLISHED = $(SUITE_ENV_JAVA) \
 	-e MAVEN_ARGS=-Dtest=ServiceBusCompatibilityTest,ServiceBusLazyStartTest,ServiceBusRuleCompatibilityTest,ServiceBusSessionExpiryCompatibilityTest,ServiceBusTopicManagementCompatibilityTest,EventHubCompatibilityTest,EventHubNamespaceManagementTest,EventHubSdkCompatibilityTest,EventHubStreamCompatibilityTest
+# The App Configuration SDK test that needs strict-app-config-keys only.
+SUITE_ENV_JAVA_STRICT_APP_CONFIG = -e MAVEN_ARGS=-Dtest=AppConfigStrictCompatibilityTest
 SUITE_ENV_NODE   = $(POD_IDENTITY_ENV) \
 	-e SERVICEBUS_HOST=floci-az-servicebus-default \
 	-e SERVICEBUS_AMQP_PORT=5672 \
@@ -114,6 +118,9 @@ PYTHON_EMULATOR_ENV = $(SERVICEBUS_EMULATOR_ENV) $(REDIS_TLS_EMULATOR_ENV) $(IOT
 # The tests marked strict_storage_access read refusals that only strict storage access produces. They get an
 # emulator of their own: strict on the shared python emulator would refuse the anonymous requests other tests make.
 PYTHON_STRICT_EMULATOR_ENV = -e FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_ACCESS=true
+# The tests that need strict-app-config-keys get an emulator of their own: strict keys on a shared emulator would
+# refuse the unsigned App Configuration requests other tests make.
+APP_CONFIG_STRICT_EMULATOR_ENV = -e FLOCI_AZ_PARITY_OVERRIDES_STRICT_APP_CONFIG_KEYS=true
 # azurerm4-servicebus.bats calls the container web app on its hostname, so the terraform emulator runs App Service sites.
 APP_SERVICE_EMULATOR_ENV = -e FLOCI_AZ_SERVICES_APP_SERVICE_MOCKED=false
 
@@ -318,6 +325,10 @@ test-python-strict-compat:
 	@echo "==> Python SDK strict storage access tests (Docker)"
 	$(call COMPAT_SESSION,python,python-strict,$(SUITE_ENV_PYTHON_STRICT),,,$(PYTHON_STRICT_EMULATOR_ENV))
 
+test-python-strict-app-config-compat:
+	@echo "==> Python SDK strict App Configuration keys tests (Docker)"
+	$(call COMPAT_SESSION,python,python-strict-app-config,$(SUITE_ENV_PYTHON_STRICT_APP_CONFIG),,,$(APP_CONFIG_STRICT_EMULATOR_ENV))
+
 test-java-compat:
 	@echo "==> Java SDK compatibility tests (Docker)"
 	$(call COMPAT_SESSION,java,java,$(SUITE_ENV_JAVA) -v /var/run/docker.sock:/var/run/docker.sock,,,$(JAVA_EMULATOR_ENV))
@@ -325,6 +336,10 @@ test-java-compat:
 test-java-published-compat:
 	@echo "==> Java SDK messaging compatibility tests, emulator in published endpoint mode (Docker)"
 	$(call COMPAT_SESSION,java,java-published,$(SUITE_ENV_JAVA_PUBLISHED) -v /var/run/docker.sock:/var/run/docker.sock,,,$(JAVA_PUBLISHED_EMULATOR_ENV))
+
+test-java-strict-app-config-compat:
+	@echo "==> Java SDK strict App Configuration keys tests (Docker)"
+	$(call COMPAT_SESSION,java,java-strict-app-config,$(SUITE_ENV_JAVA_STRICT_APP_CONFIG),,,$(APP_CONFIG_STRICT_EMULATOR_ENV))
 
 test-node-compat:
 	@echo "==> Node.js SDK compatibility tests (Docker)"
