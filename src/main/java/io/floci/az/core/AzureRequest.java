@@ -7,6 +7,7 @@ import jakarta.ws.rs.core.HttpHeaders;
 import java.io.InputStream;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
@@ -110,6 +111,20 @@ public record AzureRequest(
      */
     public Optional<String> resourceGroup() {
         return scope == null ? Optional.empty() : Optional.ofNullable(scope.resourceGroup());
+    }
+
+    /**
+     * A copy of this request naming its account in lowercase, for a service whose resource names are case-insensitive:
+     * the path-style route keeps the case the client wrote, where the host-style route reads a DNS label, which is
+     * case-insensitive (RFC 4343), in lowercase.
+     */
+    public AzureRequest withAccountNameLowercase() {
+        if (accountName == null) {
+            return this;
+        }
+        return new AzureRequest(method, accountName.toLowerCase(Locale.ROOT), serviceType, resourcePath, headers,
+             bodyStream, queryParams, queryParamsMulti, authContext, secure, host, remoteAddress, rawPath, rawQuery,
+             authority, scope, armCall);
     }
 
     /** Returns a copy of this request carrying the scope the routing filter resolved. */

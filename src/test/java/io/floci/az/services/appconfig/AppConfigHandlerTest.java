@@ -193,4 +193,19 @@ public class AppConfigHandlerTest {
                 .then().statusCode(200)
                 .body("status", is("ready"));
     }
+
+    @Test
+    void aStoreNamedInAnotherCaseServesTheSameKeyValues() {
+        // Store names are case-insensitive, and a store's endpoint is a host name, which DNS reads case-insensitively.
+        given().contentType("application/json").body("{\"value\":\"v1\"}")
+                .when().put("/Case-Store-appconfig/kv/shared" + API)
+                .then().statusCode(200);
+
+        given().when().get("/case-store-appconfig/kv/shared" + API)
+                .then().statusCode(200)
+                .body("value", is("v1"));
+        given().when().get("/CASE-STORE-appconfig/kv" + API)
+                .then().statusCode(200)
+                .body("items", hasSize(1));
+    }
 }

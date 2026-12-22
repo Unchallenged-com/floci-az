@@ -53,6 +53,9 @@ http://localhost:4577/{accountName}-appconfig
 Default account: `devstoreaccount1`
 Default endpoint: `http://localhost:4577/devstoreaccount1-appconfig`
 
+Store names are case-insensitive, as Azure's resource names are: `/My-Store-appconfig` and `/my-store-appconfig` serve
+the same key-values, as do the host names a store is reached by.
+
 ## Connection String
 
 The App Configuration SDK expects an HTTPS endpoint. Use the forced-HTTP pattern below for local development:

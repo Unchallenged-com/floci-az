@@ -106,7 +106,9 @@ public class AppConfigHandler implements AzureServiceHandler, Resettable {
     }
 
     @Override
-    public Response handle(AzureRequest req) {
+    public Response handle(AzureRequest request) {
+        // Store names are case-insensitive: the key-values of /Store-appconfig and /store-appconfig are one store's.
+        AzureRequest req = request.withAccountNameLowercase();
         String path = req.resourcePath();
         String method = req.method().toUpperCase();
 
