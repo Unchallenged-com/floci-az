@@ -237,13 +237,19 @@ and an `app` otherwise.
 Every effect that fires is written to the subscription's [Activity Log](monitor.md#activity-log), where
 Azure reports it: one `Policy` category entry per effect and request, with the operation
 `Microsoft.Authorization/policies/{deny|denyAction|audit|append}/action`. A deny or denyAction is
-`Failed` at `Error` level, an audit `Succeeded` at `Warning` (written only once the handler answered
-`2xx`), an append `Succeeded` at `Informational`. Each entry carries the request's caller, claims,
-correlation id and `authorization` action, the resource's id, type, group and region
-(`properties.resourceLocation`), and `properties.policies`: a JSON array with one item per matching
-assignment (`policyDefinitionId`, `policyDefinitionName`, `policyDefinitionEffect`, `policyAssignmentId`,
-`policyAssignmentName`, `policyAssignmentScope`, `policyAssignmentParameters`, plus
-`policySetDefinitionId`, `policySetDefinitionName` and `policyDefinitionReferenceId` for an initiative).
+`Failed` at `Error` level, an audit `Succeeded` at `Warning`, an append `Succeeded` at `Informational`.
+Like a deny, an audit is written as the request is evaluated, before the handler runs, so between the write's
+`BeginRequest` and `EndRequest`, and it stands whatever the handler answers. Each entry carries the request's
+caller, claims, correlation id and `authorization` action, the resource's id, type, group and region
+(`properties.resourceLocation`), the management groups above its subscription (`properties.ancestors`, comma
+separated, from its parent to the tenant root group), and `properties.policies`: a JSON array with one item per
+matching assignment (`policyDefinitionId`, `policyDefinitionName`, `policyDefinitionDisplayName`,
+`policyDefinitionVersion`, `policyDefinitionEffect` capitalized as Azure writes it (`Deny`, `Audit`),
+`policyAssignmentId`, `policyAssignmentName`, `policyAssignmentDisplayName`, `policyAssignmentScope`,
+`policyAssignmentParameters`, empty `policyExemptionIds` and `policyEnrollmentIds`, plus
+`policySetDefinitionId`, `policyDefinitionReferenceId`, `policySetDefinitionName`,
+`policySetDefinitionDisplayName` and `policySetDefinitionVersion` for an initiative). Display names are left out
+when none is set.
 Read them the way you would against Azure:
 
 ```bash
@@ -370,8 +376,7 @@ floci-az:
 - **Aliases resolve by convention**, not from Azure's alias table (see [Alias resolution](#alias-resolution)).
   A definition referenced through a built-in id evaluates nothing, since built-ins are not seeded.
 - **Policy Activity Log entries are written for request-time effects only** (`isComplianceCheck` is
-  `False`); compliance scans write none, and `properties.ancestors` is empty, since the emulator has no
-  management-group hierarchy. The Activity Log keeps entries in memory, up to its capacity.
+  `False`); compliance scans write none. The Activity Log keeps entries in memory, up to its capacity.
 - **No built-in definitions.** Azure ships thousands of built-in definitions and initiatives; none are
   seeded. Tenant-rooted listings return an empty collection, tenant-rooted reads return
   `PolicyDefinitionNotFound` / `PolicySetDefinitionNotFound`, and built-in ids

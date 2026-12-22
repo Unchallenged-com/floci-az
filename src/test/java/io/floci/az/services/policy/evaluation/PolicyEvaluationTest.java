@@ -38,6 +38,9 @@ class PolicyEvaluationTest {
     private static final String EXEMPTIONS = RG_SCOPE + AUTH + "/policyExemptions";
     private static final String POLICY_API = "?api-version=2025-03-01";
     private static final String MG_SCOPE = "/providers/Microsoft.Management/managementGroups/eval-mg";
+    private static final String MANAGEMENT_GROUPS = "/providers/Microsoft.Management/managementGroups/";
+    private static final String MG_API = "?api-version=2023-04-01";
+    private static final String TENANT = "00000000-0000-0000-0000-000000000002";
 
     private static final String STORAGE_API = "?api-version=2023-01-01";
     private static final String NETWORK_API = "?api-version=2023-09-01";
@@ -114,8 +117,14 @@ class PolicyEvaluationTest {
                 .body("value[0]", not(hasKey("httpRequest")))
                 .body("value[0].properties.isComplianceCheck", equalTo("False"))
                 .body("value[0].properties.resourceLocation", equalTo("eastus"))
+                .body("value[0].properties.ancestors", equalTo(TENANT))
                 .body("value[0].properties.policies", containsString("\"policyDefinitionId\":\"" + DEFINITIONS + "/tls\""))
-                .body("value[0].properties.policies", containsString("\"policyDefinitionEffect\":\"deny\""))
+                .body("value[0].properties.policies", containsString("\"policyDefinitionName\":\"tls\""))
+                .body("value[0].properties.policies", containsString("\"policyDefinitionDisplayName\":\"Secure transfer\""))
+                .body("value[0].properties.policies", containsString("\"policyDefinitionVersion\":\"1.0.0\""))
+                .body("value[0].properties.policies", containsString("\"policyDefinitionEffect\":\"Deny\""))
+                .body("value[0].properties.policies", containsString("\"policyExemptionIds\":[]"))
+                .body("value[0].properties.policies", containsString("\"policyEnrollmentIds\":[]"))
                 .body("value[0].properties.policies", containsString("\"policyAssignmentId\":\"" + ASSIGNMENTS + "/tls-assign\""))
                 .body("value[0].properties.policies", containsString("\"policyAssignmentName\":\"tls-assign\""))
                 .body("value[0].properties.policies", containsString("\"policyAssignmentScope\":\"" + RG_SCOPE + "\""));
@@ -231,8 +240,30 @@ class PolicyEvaluationTest {
                 .body("value[0].operationName.value", equalTo("Microsoft.Authorization/policies/audit/action"))
                 .body("value[0].level", equalTo("Warning"))
                 .body("value[0].status.value", equalTo("Succeeded"))
-                .body("value[0].properties.policies", containsString("\"policyDefinitionEffect\":\"audit\""))
+                .body("value[0].properties.policies", containsString("\"policyDefinitionEffect\":\"Audit\""))
                 .body("value[0].resourceId", equalTo(RG_SCOPE + "/providers/Microsoft.Storage/storageAccounts/sa1"));
+    }
+
+    @Test
+    void auditIsWrittenAsTheWriteIsEvaluatedAndStandsWhenTheProviderThenFailsIt() {
+        definition("tls", TLS_RULE.formatted("audit"), "Secure transfer");
+        assign("tls-audit", DEFINITIONS + "/tls", "{}");
+        storageAccount("sa1", "TLS1_2").statusCode(admitted());
+
+        // Admitted and audited by the gate, then refused by the storage provider: isHnsEnabled cannot change.
+        given().header("x-ms-correlation-request-id", "corr-audit-failed").contentType("application/json")
+                .body("{\"location\": \"eastus\", \"kind\": \"StorageV2\", \"sku\": {\"name\": \"Standard_LRS\"},"
+                        + " \"properties\": {\"minimumTlsVersion\": \"TLS1_0\", \"isHnsEnabled\": true}}")
+                .when().put(RG_SCOPE + "/providers/Microsoft.Storage/storageAccounts/sa1" + STORAGE_API)
+                .then().statusCode(400);
+
+        given().when().get(ACTIVITY_LOG + "&$filter=eventTimestamp ge '" + since + "' and correlationId eq 'corr-audit-failed'")
+                .then().statusCode(200)
+                .body("value.category.value", contains("Administrative", "Policy", "Administrative"))
+                .body("value.eventName.value", contains("EndRequest", "EndRequest", "BeginRequest"))
+                .body("value[0].status.value", equalTo("Failed"))
+                .body("value[1].operationName.value", equalTo("Microsoft.Authorization/policies/audit/action"))
+                .body("value[1].status.value", equalTo("Succeeded"));
     }
 
     @Test
@@ -303,7 +334,7 @@ class PolicyEvaluationTest {
                 .body("value[0].operationName.value", equalTo("Microsoft.Authorization/policies/append/action"))
                 .body("value[0].level", equalTo("Informational"))
                 .body("value[0].status.value", equalTo("Succeeded"))
-                .body("value[0].properties.policies", containsString("\"policyDefinitionEffect\":\"append\""));
+                .body("value[0].properties.policies", containsString("\"policyDefinitionEffect\":\"Append\""));
 
         nsg("nsg2", "{\"tags\": {\"costCenter\": \"other\"}}").statusCode(403)
                 .body("error.code", equalTo("RequestDisallowedByPolicy"))
@@ -445,7 +476,7 @@ class PolicyEvaluationTest {
                 .body("value[0].level", equalTo("Error"))
                 .body("value[0].resourceId", equalTo(RG_SCOPE + "/providers/Microsoft.Storage/storageAccounts/sa1"))
                 .body("value[0].authorization.action", equalTo("Microsoft.Storage/storageAccounts/delete"))
-                .body("value[0].properties.policies", containsString("\"policyDefinitionEffect\":\"denyAction\""));
+                .body("value[0].properties.policies", containsString("\"policyDefinitionEffect\":\"DenyAction\""));
     }
 
     @Test
@@ -582,6 +613,24 @@ class PolicyEvaluationTest {
         given().when().delete(SUB_SCOPE + AUTH + "/policyAssignments/sub-wide" + POLICY_API).then().statusCode(200);
         assign("not-enforced", DEFINITIONS + "/keep", "\"enforcementMode\": \"DoNotEnforce\"");
         deleteStorageAccount("sa3").statusCode(deleted());
+    }
+
+    @Test
+    void policyEntriesListTheManagementGroupsAboveTheSubscriptionAsAncestors() {
+        putJson(MANAGEMENT_GROUPS + "eval-parent", "{\"properties\": {}}", MG_API).statusCode(200);
+        putJson(MANAGEMENT_GROUPS + "eval-child", """
+                {"properties": {"details": {"parent": {"id": "%s"}}}}""".formatted(MANAGEMENT_GROUPS + "eval-parent"), MG_API)
+                .statusCode(200);
+        given().when().put(MANAGEMENT_GROUPS + "eval-child/subscriptions/" + SUB + MG_API).then().statusCode(200);
+        definition("tls", TLS_RULE.formatted("deny"), "Secure transfer");
+        assign("tls-assign", DEFINITIONS + "/tls", "{}");
+
+        storageAccount("sa1", "TLS1_0").statusCode(403);
+
+        policyEvents(null)
+                .statusCode(200)
+                .body("value", hasSize(1))
+                .body("value[0].properties.ancestors", equalTo("eval-child,eval-parent," + TENANT));
     }
 
     @Test
@@ -733,7 +782,7 @@ class PolicyEvaluationTest {
         given().when().get(ACTIVITY_LOG + "&$filter=eventTimestamp ge '" + since + "' and correlationId eq '" + correlationId + "'")
                 .then().statusCode(200)
                 .body("value", hasSize(3))
-                .body("value.category.value", Matchers.containsInAnyOrder("Administrative", "Policy", "Administrative"));
+                .body("value.category.value", contains("Administrative", "Policy", "Administrative"));
     }
 
     @Test

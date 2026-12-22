@@ -8,6 +8,8 @@ import io.floci.az.core.arm.ArmErrors;
 import io.floci.az.core.arm.ArmRequestRule;
 import io.floci.az.core.arm.ArmVerdict;
 import io.floci.az.core.auth.BearerClaims;
+import io.floci.az.core.directory.AzureDirectory;
+import io.floci.az.services.managementgroups.ManagementGroupStore;
 import io.floci.az.services.monitor.activitylog.ActivityLog;
 import io.floci.az.services.monitor.activitylog.ActivityLogRule;
 import io.floci.az.services.policy.evaluation.PolicyEngine.Match;
@@ -27,6 +29,7 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -34,8 +37,8 @@ import java.util.UUID;
 /**
  * The gate rule that evaluates Azure Policy on every PUT and PATCH of a resource, before its handler runs:
  * a matching {@code deny} answers {@code 403 RequestDisallowedByPolicy} in the handler's place, a matching
- * {@code append} amends the body the handler then reads, and a matching {@code audit} is recorded once the
- * handler has answered. A DELETE is evaluated against {@code denyAction} alone, and a match answers the same
+ * {@code append} amends the body the handler then reads, and a matching {@code audit} is written to the Activity Log
+ * as the request is evaluated, before the handler runs, and recorded in the compliance store once it has answered. A DELETE is evaluated against {@code denyAction} alone, and a match answers the same
  * 403. Every effect that fires is written to the subscription's Activity Log as a {@code Policy} entry, the way
  * Azure reports it, and is also kept in the deprecated {@link PolicyEvaluationLog}.
  *
@@ -64,32 +67,37 @@ public class PolicyEvaluationRule implements ArmRequestRule {
     private final Set<ArmCall> deletions = Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>()));
 
     private record Pending(PolicyEngine.Request request, List<Match> audits, String caller, String correlationId,
-                           List<PolicyEngine.Evaluation> evaluations, ActivityLog.RequestFacts facts) {
+                           List<PolicyEngine.Evaluation> evaluations) {
     }
 
     private final ComplianceStore compliance;
     private final ActivityLog activityLog;
     private final ActivityLogRule activityLogRule;
+    private final ManagementGroupStore managementGroups;
+    private final AzureDirectory directory;
     private final boolean activityLogEnabled;
 
     @Inject
     public PolicyEvaluationRule(PolicyEngine engine, PolicyEvaluationLog log, Instance<ArmRouter> router,
                                 ComplianceStore compliance, ActivityLog activityLog, ActivityLogRule activityLogRule,
-                                EmulatorConfig config) {
-        this(engine, log, router, compliance, activityLog, activityLogRule,
+                                ManagementGroupStore managementGroups, AzureDirectory directory, EmulatorConfig config) {
+        this(engine, log, router, compliance, activityLog, activityLogRule, managementGroups, directory,
             config.services().policy().enabled() && config.services().policy().enforcement(),
             config.services().monitor().enabled() && config.services().monitor().activityLog().enabled());
     }
 
     PolicyEvaluationRule(PolicyEngine engine, PolicyEvaluationLog log, Instance<ArmRouter> router,
                          ComplianceStore compliance, ActivityLog activityLog, ActivityLogRule activityLogRule,
-                         boolean enabled, boolean activityLogEnabled) {
+                         ManagementGroupStore managementGroups, AzureDirectory directory, boolean enabled,
+                         boolean activityLogEnabled) {
         this.engine = engine;
         this.log = log;
         this.router = router;
         this.compliance = compliance;
         this.activityLog = activityLog;
         this.activityLogRule = activityLogRule;
+        this.managementGroups = managementGroups;
+        this.directory = directory;
         this.enabled = enabled;
         this.activityLogEnabled = activityLogEnabled;
     }
@@ -167,7 +175,10 @@ public class PolicyEvaluationRule implements ArmRequestRule {
             log.record(event(evaluation, append, "append", "Informational", "Succeeded", caller, correlationId));
         }
         recordActivity(facts, evaluation, "append", appends);
-        pending.put(call, new Pending(evaluation, audits, caller, correlationId, outcome.evaluations(), facts));
+        // Azure adds the audit operation to the Activity Log as it evaluates the request, before the resource
+        // provider runs, so the entry stands whatever the write's outcome.
+        recordActivity(facts, evaluation, "audit", audits);
+        pending.put(call, new Pending(evaluation, audits, caller, correlationId, outcome.evaluations()));
         return ArmVerdict.proceed();
     }
 
@@ -227,7 +238,6 @@ public class PolicyEvaluationRule implements ArmRequestRule {
         for (Match match : admitted.audits()) {
             log.record(event(admitted.request(), match, "audit", "Warning", "Succeeded", admitted.caller(), admitted.correlationId()));
         }
-        recordActivity(admitted.facts(), admitted.request(), "audit", admitted.audits());
         // A tags-only PATCH is evaluated against the tag-inspecting definitions only, so the verdicts of the
         // others stand; any other write re-evaluated everything and replaces the resource's records.
         if (!admitted.request().tagsOnly()) {
@@ -282,26 +292,66 @@ public class PolicyEvaluationRule implements ArmRequestRule {
         for (Match match : matches) {
             policies.add(activityPolicy(match, operation));
         }
-        activityLog.recordPolicyEffect(facts, operation, policies, resourceLocation(request));
+        activityLog.recordPolicyEffect(facts, operation, policies, resourceLocation(request), ancestors(request.call()));
     }
 
-    /** One item of the Policy event's {@code properties.policies}, with the keys the Activity Log schema lists. */
+    /**
+     * One item of the Policy event's {@code properties.policies}, with the keys and order of the entries Azure writes:
+     * the effect capitalized ({@code Deny}, {@code Audit}), display names and versions where they are set.
+     */
     static Map<String, Object> activityPolicy(Match match, String operation) {
+        Map<String, Object> definitionProperties = PolicyEngine.properties(match.definition());
         Map<String, Object> assignmentProperties = PolicyEngine.properties(match.assignment());
         Map<String, Object> policy = new LinkedHashMap<>();
         policy.put("policyDefinitionId", match.definition().get("id"));
-        policy.put("policyDefinitionName", match.definition().get("name"));
-        policy.put("policyDefinitionEffect", "denyAction".equals(operation) ? "denyAction" : match.effect());
         if (match.setDefinition() != null) {
+            Map<String, Object> setProperties = PolicyEngine.properties(match.setDefinition());
             policy.put("policySetDefinitionId", match.setDefinition().get("id"));
-            policy.put("policySetDefinitionName", match.setDefinition().get("name"));
             policy.put("policyDefinitionReferenceId", match.referenceId());
+            policy.put("policySetDefinitionName", match.setDefinition().get("name"));
+            putIfString(policy, "policySetDefinitionDisplayName", setProperties.get("displayName"));
+            putIfString(policy, "policySetDefinitionVersion", setProperties.get("version"));
         }
+        policy.put("policyDefinitionName", match.definition().get("name"));
+        putIfString(policy, "policyDefinitionDisplayName", definitionProperties.get("displayName"));
+        putIfString(policy, "policyDefinitionVersion", definitionProperties.get("version"));
+        policy.put("policyDefinitionEffect", effectName("denyAction".equals(operation) ? "denyAction" : match.effect()));
         policy.put("policyAssignmentId", match.assignment().get("id"));
         policy.put("policyAssignmentName", match.assignment().get("name"));
+        putIfString(policy, "policyAssignmentDisplayName", assignmentProperties.get("displayName"));
         policy.put("policyAssignmentScope", assignmentProperties.get("scope"));
         policy.put("policyAssignmentParameters", PolicyEngine.parameterValues(assignmentProperties.get("parameters")));
+        policy.put("policyExemptionIds", List.of());
+        policy.put("policyEnrollmentIds", List.of());
         return policy;
+    }
+
+    private static void putIfString(Map<String, Object> target, String key, Object value) {
+        if (value instanceof String text && !text.isEmpty()) {
+            target.put(key, text);
+        }
+    }
+
+    /** {@code Deny}, {@code DenyAction}: the effect as the Activity Log spells it. */
+    static String effectName(String effect) {
+        return effect == null || effect.isEmpty() ? effect
+            : effect.substring(0, 1).toUpperCase(Locale.ROOT) + effect.substring(1);
+    }
+
+    /** The management groups above the evaluated resource's subscription, from its parent to the tenant root. */
+    private List<String> ancestors(ArmCall call) {
+        String subscriptionId = call.id() == null ? null : call.id().subscriptionId();
+        if (subscriptionId == null) {
+            return List.of();
+        }
+        ManagementGroupStore.Snapshot hierarchy = managementGroups.snapshot(directory.tenantOfSubscription(subscriptionId));
+        ManagementGroupStore.Group parent = hierarchy.parentOf(subscriptionId);
+        List<String> names = new ArrayList<>();
+        names.add(parent.name());
+        for (ManagementGroupStore.Group ancestor : hierarchy.ancestors(parent.name())) {
+            names.add(ancestor.name());
+        }
+        return names;
     }
 
     /** The evaluated resource's region, canonical when the location rule has read it. */

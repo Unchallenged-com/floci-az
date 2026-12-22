@@ -122,9 +122,11 @@ public class ActivityLog implements Resettable {
      *                 {@code audit}, {@code append})
      * @param policies one map per definition, with the {@code policyDefinitionId}, {@code policyAssignmentId}
      *                 and related keys the Policy event schema lists
+     * @param resourceLocation the evaluated resource's region, or null
+     * @param ancestors the management groups above the resource's subscription, from its parent to the tenant root
      */
     public ActivityLogEvent recordPolicyEffect(RequestFacts request, String effect, List<Map<String, Object>> policies,
-                                               String resourceLocation) {
+                                               String resourceLocation, List<String> ancestors) {
         boolean denied = "deny".equals(effect) || "denyAction".equals(effect);
         String level = switch (effect) {
             case "deny", "denyAction" -> "Error";
@@ -136,7 +138,7 @@ public class ActivityLog implements Resettable {
         if (resourceLocation != null) {
             properties.put("resourceLocation", resourceLocation);
         }
-        properties.put("ancestors", "");
+        properties.put("ancestors", String.join(",", ancestors));
         properties.put("policies", json(policies));
         Instant now = Instant.now();
         ActivityLogEvent event = new ActivityLogEvent(UUID.randomUUID().toString(), UUID.randomUUID().toString(),
