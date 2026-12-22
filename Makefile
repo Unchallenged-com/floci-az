@@ -1,7 +1,7 @@
 .PHONY: build run run-docker stop stop-docker require-emulator \
         compat-network compat-build compat-run compat-stop compat-python-image compat-java-image compat-dotnet-image compat-node-image compat-cpp-image compat-terraform-image compat-opentofu-image compat-azcli-image \
         run-cosmos-mongo run-cosmos-postgresql run-cosmos-cassandra run-cosmos-gremlin run-cosmos-table run-cosmos-nosql run-sql \
-        test test-python-compat test-python-compat-local test-java-compat test-python-strict-compat test-python-strict-app-config-compat test-java-published-compat test-java-strict-app-config-compat test-java-compat-local test-dotnet-compat test-node-compat test-node-compat-local test-cpp-compat test-servicebus-compat \
+        test test-python-compat test-python-compat-local test-java-compat test-python-strict-compat test-python-strict-app-config-compat test-java-published-compat test-java-strict-app-config-compat test-java-strict-data-roles-compat test-java-compat-local test-dotnet-compat test-node-compat test-node-compat-local test-cpp-compat test-servicebus-compat \
         test-blob test-blob-local test-blob-python test-blob-python-local test-blob-java test-blob-java-local test-blob-node test-blob-node-local \
         test-entra-node test-entra-node-local \
         test-search-python test-search-java test-search-node test-search-dotnet \
@@ -88,6 +88,8 @@ SUITE_ENV_JAVA_PUBLISHED = $(SUITE_ENV_JAVA) \
 	-e MAVEN_ARGS=-Dtest=ServiceBusCompatibilityTest,ServiceBusLazyStartTest,ServiceBusRuleCompatibilityTest,ServiceBusSessionExpiryCompatibilityTest,ServiceBusTopicManagementCompatibilityTest,EventHubCompatibilityTest,EventHubNamespaceManagementTest,EventHubSdkCompatibilityTest,EventHubStreamCompatibilityTest
 # The App Configuration SDK test that needs strict-app-config-keys only.
 SUITE_ENV_JAVA_STRICT_APP_CONFIG = -e MAVEN_ARGS=-Dtest=AppConfigStrictCompatibilityTest
+# The App Configuration SDK test that needs strict-data-roles only.
+SUITE_ENV_JAVA_STRICT_DATA_ROLES = -e MAVEN_ARGS=-Dtest=AppConfigDataRolesCompatibilityTest
 SUITE_ENV_NODE   = $(POD_IDENTITY_ENV) \
 	-e SERVICEBUS_HOST=floci-az-servicebus-default \
 	-e SERVICEBUS_AMQP_PORT=5672 \
@@ -121,6 +123,10 @@ PYTHON_STRICT_EMULATOR_ENV = -e FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_ACCESS=
 # The tests that need strict-app-config-keys get an emulator of their own: strict keys on a shared emulator would
 # refuse the unsigned App Configuration requests other tests make.
 APP_CONFIG_STRICT_EMULATOR_ENV = -e FLOCI_AZ_PARITY_OVERRIDES_STRICT_APP_CONFIG_KEYS=true
+# Data roles are checked only on top of strict-app-config-keys. Their own emulator: with data roles on, the Entra
+# requests of AppConfigStrictCompatibilityTest, whose principal holds no data role, would be refused.
+DATA_ROLES_EMULATOR_ENV = $(APP_CONFIG_STRICT_EMULATOR_ENV) \
+	-e FLOCI_AZ_PARITY_OVERRIDES_STRICT_DATA_ROLES=true
 # azurerm4-servicebus.bats calls the container web app on its hostname, so the terraform emulator runs App Service sites.
 APP_SERVICE_EMULATOR_ENV = -e FLOCI_AZ_SERVICES_APP_SERVICE_MOCKED=false
 
@@ -340,6 +346,10 @@ test-java-published-compat:
 test-java-strict-app-config-compat:
 	@echo "==> Java SDK strict App Configuration keys tests (Docker)"
 	$(call COMPAT_SESSION,java,java-strict-app-config,$(SUITE_ENV_JAVA_STRICT_APP_CONFIG),,,$(APP_CONFIG_STRICT_EMULATOR_ENV))
+
+test-java-strict-data-roles-compat:
+	@echo "==> Java SDK App Configuration data roles tests (Docker)"
+	$(call COMPAT_SESSION,java,java-strict-data-roles,$(SUITE_ENV_JAVA_STRICT_DATA_ROLES),,,$(DATA_ROLES_EMULATOR_ENV))
 
 test-node-compat:
 	@echo "==> Node.js SDK compatibility tests (Docker)"
