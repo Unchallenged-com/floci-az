@@ -21,7 +21,9 @@ discovery document and JWKS. This replaces the previous static, unsigned-token s
 - **JWKS**: `/discovery/v2.0/keys` exposing the public signing key (`kty`, `use`, `alg`, `kid`,
   `n`, `e`) plus the self-signed cert chain (`x5c`, `x5t`)
 - **Grants**: `client_credentials`, `password` (ROPC), and `authorization_code` (auth code + PKCE),
-  v1.0 and v2.0 token shapes and responses; `refresh_token` at both token endpoints
+  v1.0 and v2.0 token shapes and responses; `refresh_token` at both token endpoints. A `client_credentials`
+  token's `aud` is the resource of its `{resource}/.default` scope; the `openid`, `profile`,
+  `email` and `offline_access` scopes MSAL sends with it are ignored, in whatever order they come
 - **Azure-shaped errors**: token errors return `error`, `error_description` (with the `AADSTS`
   code), `error_codes`, `trace_id`, `correlation_id`, `timestamp`, and `error_uri`, plus
   `suberror` (`consent_required`) on a refresh refused for a permission the session never held

@@ -170,7 +170,7 @@ jobs:
           - sdk-test-java-published
           # The Java App Configuration SDK test that needs strict App Configuration keys, against an emulator with them on.
           - sdk-test-java-strict-app-config
-          # The Java App Configuration and Key Vault SDK tests that need data roles, against an emulator with strict keys, strict tokens and data roles on.
+          # The Java App Configuration, Cosmos DB and Key Vault SDK tests that need data roles, against an emulator with strict keys, strict tokens and data roles on.
           - sdk-test-java-strict-data-roles
           - sdk-test-dotnet
           - sdk-test-node
@@ -257,13 +257,14 @@ jobs:
               -e MAVEN_ARGS=-Dtest=AppConfigStrictCompatibilityTest
           - test: sdk-test-java-strict-data-roles
             suite: sdk-test-java
-            min_tests: 2
+            min_tests: 4
             emulator_env: >-
               -e FLOCI_AZ_PARITY_OVERRIDES_STRICT_APP_CONFIG_KEYS=true
+              -e FLOCI_AZ_PARITY_OVERRIDES_STRICT_COSMOS_KEYS=true
               -e FLOCI_AZ_PARITY_OVERRIDES_STRICT_TOKENS=true
               -e FLOCI_AZ_PARITY_OVERRIDES_STRICT_DATA_ROLES=true
             extra_env: >-
-              -e MAVEN_ARGS=-Dtest=AppConfigDataRolesCompatibilityTest,KeyVaultDataRolesCompatibilityTest
+              -e MAVEN_ARGS=-Dtest=AppConfigDataRolesCompatibilityTest,CosmosDataRolesCompatibilityTest,KeyVaultDataRolesCompatibilityTest
           - test: sdk-test-dotnet
             min_tests: 20
             emulator_env: >-
