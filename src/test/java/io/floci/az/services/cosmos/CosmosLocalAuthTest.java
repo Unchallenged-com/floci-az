@@ -179,6 +179,18 @@ class CosmosLocalAuthTest {
     }
 
     @Test
+    void anAccountNamedInAnotherCaseInThePathKeepsItsLocalAuthAndTenant() {
+        // Account names are case-insensitive, and an account's endpoint is a host name, which DNS reads that way.
+        String key = createAccount("mixedcase", true);
+
+        master(key, "GET", "dbs", "").get("/MixedCase-cosmos/dbs").then().statusCode(401)
+                .header("x-ms-substatus", "5202")
+                .body("message", equalTo(LOCAL_AUTH_DISABLED));
+        entra(OTHER_TENANT).get("/MixedCase-cosmos/dbs").then().statusCode(401)
+                .header("x-ms-substatus", "5007");
+    }
+
+    @Test
     void anAccountOnlyTheDataPlaneKnowsHasNoTenantToCompare() {
         entra(OTHER_TENANT).get("/dataonly-cosmos/dbs").then().statusCode(200);
     }
