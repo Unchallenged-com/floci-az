@@ -344,7 +344,9 @@ its category groups, as they are recorded:
   flattened into a column named after its path joined by `_`, claims under `identity_claim_`, with the suffix of its
   type (`requestUri_s`, `httpStatusCode_d`, `isAccessPolicyMatch_b`, `identity_claim_oid_g`). A list is not
   flattened: it is one `_s` column holding the list as compact JSON (`keyProperties_operations_s` is
-  `["sign","verify"]`).
+  `["sign","verify"]`). Each workspace's `AzureDiagnostics` table holds at most 500 columns, counting the 200 every
+  table starts with: a field with no column gets one while the table holds fewer than 500, and goes into the
+  `AdditionalFields` column (typed `dynamic`) under its name without suffix once it holds 500.
 
 ## Supported KQL subset
 

@@ -13,6 +13,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.BiConsumer;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
@@ -59,9 +61,10 @@ public record ResourceLogRecord(String resourceId, String category, List<String>
      * {@code Resource} in uppercase, and every other field flattened into a column named after its path joined by
      * {@code _}, claims under {@code identity_claim_}, with the suffix of its type: {@code _s} for a string,
      * {@code _g} for a GUID, {@code _d} for a number and {@code _b} for a boolean. A list is not flattened: it is
-     * one {@code _s} column holding the list as compact JSON ({@code ["sign","verify"]}).
+     * one {@code _s} column holding the list as compact JSON ({@code ["sign","verify"]}). A field whose column
+     * {@code columns} refuses, the table being full, goes into {@code AdditionalFields} under its name without suffix.
      */
-    public Map<String, Object> azureDiagnosticsRow(String workspaceId) {
+    public Map<String, Object> azureDiagnosticsRow(String workspaceId, Predicate<String> columns) {
         Map<String, Object> row = new LinkedHashMap<>();
         ArmResourceId id = ArmResourceId.parse(resourceId).orElse(null);
         row.put("TenantId", workspaceId);
@@ -82,11 +85,23 @@ public record ResourceLogRecord(String resourceId, String category, List<String>
         if (record.get("durationMs") != null) {
             row.put("DurationMs", Long.parseLong(String.valueOf(record.get("durationMs"))));
         }
+        Map<String, Object> additional = new LinkedHashMap<>();
+        BiConsumer<String, Object> field = (name, value) -> {
+            String suffixed = name + suffix(value);
+            if (columns.test(suffixed)) {
+                row.put(suffixed, columnValue(value));
+            } else {
+                additional.put(name, columnValue(value));
+            }
+        };
         if (record.get("identity") instanceof Map<?, ?> identity && identity.get("claim") instanceof Map<?, ?> claims) {
-            flatten(row, "identity_claim", claims);
+            flatten(field, "identity_claim", claims);
         }
         if (record.get("properties") instanceof Map<?, ?> properties) {
-            flatten(row, "", properties);
+            flatten(field, "", properties);
+        }
+        if (!additional.isEmpty()) {
+            row.put(AzureDiagnosticsColumns.ADDITIONAL_FIELDS, additional);
         }
         row.put("SourceSystem", "Azure");
         row.put("Type", "AzureDiagnostics");
@@ -94,23 +109,35 @@ public record ResourceLogRecord(String resourceId, String category, List<String>
         return row;
     }
 
-    private static void flatten(Map<String, Object> row, String prefix, Map<?, ?> values) {
+    private static void flatten(BiConsumer<String, Object> field, String prefix, Map<?, ?> values) {
         values.forEach((key, value) -> {
             String name = (prefix.isEmpty() ? "" : prefix + "_") + String.valueOf(key).replaceAll("[^A-Za-z0-9]", "_");
             if (value instanceof Map<?, ?> nested) {
-                flatten(row, name, nested);
-            } else if (value instanceof Boolean flag) {
-                row.put(name + "_b", flag);
-            } else if (value instanceof Number number) {
-                row.put(name + "_d", number.doubleValue());
-            } else if (value instanceof String text) {
-                row.put(name + (GUID.matcher(text).matches() ? "_g" : "_s"), text);
-            } else if (value instanceof Collection<?> list) {
-                row.put(name + "_s", json(list));
+                flatten(field, name, nested);
             } else if (value != null) {
-                row.put(name + "_s", String.valueOf(value));
+                field.accept(name, value);
             }
         });
+    }
+
+    private static String suffix(Object value) {
+        if (value instanceof Boolean) {
+            return "_b";
+        }
+        if (value instanceof Number) {
+            return "_d";
+        }
+        return value instanceof String text && GUID.matcher(text).matches() ? "_g" : "_s";
+    }
+
+    private static Object columnValue(Object value) {
+        return switch (value) {
+            case Boolean flag -> flag;
+            case Number number -> number.doubleValue();
+            case String text -> text;
+            case Collection<?> list -> json(list);
+            default -> String.valueOf(value);
+        };
     }
 
     private static String json(Object value) {

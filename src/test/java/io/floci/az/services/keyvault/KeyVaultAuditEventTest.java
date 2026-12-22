@@ -9,7 +9,9 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -188,6 +190,105 @@ class KeyVaultAuditEventTest {
         assertTrue(get.path("durationMs").isString(), "durationMs is a string");
         assertTrue(get.path("properties").path("httpStatusCode").isInt());
         assertTrue(get.path("identity").path("claim").isObject());
+    }
+
+    /** A bearer token whose payload holds {@code claims}, unsigned: the vault reads the claims, not the signature. */
+    private static String token(Map<String, String> claims) throws Exception {
+        Base64.Encoder encoder = Base64.getUrlEncoder().withoutPadding();
+        return "Bearer " + encoder.encodeToString("{\"alg\":\"none\",\"typ\":\"JWT\"}".getBytes(StandardCharsets.UTF_8))
+                + "." + encoder.encodeToString(MAPPER.writeValueAsBytes(claims)) + ".sig";
+    }
+
+    private static void secretGet(String correlationId, Map<String, String> claims) throws Exception {
+        given().header("Authorization", token(claims)).header("x-ms-client-request-id", correlationId)
+                .when().get(DATA + "secrets/db-password?api-version=7.4").then().statusCode(200);
+    }
+
+    private static Map<String, String> wideClaims(int count) {
+        Map<String, String> claims = new LinkedHashMap<>();
+        for (int i = 0; i < count; i++) {
+            claims.put(String.format("c%03d", i), "v");
+        }
+        return claims;
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void pastFiveHundredColumnsNewFieldsGoToAdditionalFields() throws Exception {
+        setting("to-workspace", "{\"properties\": {\"workspaceId\": \"" + WORKSPACE
+                + "\", \"logs\": [{\"category\": \"AuditEvent\", \"enabled\": true}]}}");
+        given().header("Authorization", "Bearer test-token").contentType("application/json")
+                .body("{\"value\": \"s3cret\"}")
+                .when().put(DATA + "secrets/db-password?api-version=7.4").then().statusCode(200);
+        secretGet("corr-wide", wideClaims(400));
+
+        Map<String, Object> wide = rows("AzureDiagnostics", "CorrelationId == 'corr-wide'").getFirst();
+        Map<String, Object> additional = (Map<String, Object>) wide.get("AdditionalFields");
+        assertNotNull(additional, "300 columns at most come on top of the table's first 200");
+        int columns = 0;
+        String withColumn = null;
+        for (int i = 0; i < 400; i++) {
+            String field = String.format("identity_claim_c%03d", i);
+            boolean column = wide.get(field + "_s") != null;
+            assertTrue(column != additional.containsKey(field), field + " is a column or an additional field, not both");
+            if (column) {
+                columns++;
+                withColumn = String.format("c%03d", i);
+            } else {
+                assertEquals("v", additional.get(field), "an additional field is named without its type suffix");
+            }
+        }
+        assertTrue(columns > 0 && columns <= 300, columns + " claims got their own column");
+
+        secretGet("corr-after", Map.of(withColumn, "w", "fresh", "x"));
+        Map<String, Object> after = rows("AzureDiagnostics", "CorrelationId == 'corr-after'").getFirst();
+        assertEquals("w", after.get("identity_claim_" + withColumn + "_s"), "a column the table has keeps taking its field");
+        assertNull(after.get("identity_claim_fresh_s"));
+        assertEquals(Map.of("identity_claim_fresh", "x"), after.get("AdditionalFields"));
+    }
+
+    @Test
+    void eachWorkspaceCountsItsOwnColumns() throws Exception {
+        setting("to-workspace", "{\"properties\": {\"workspaceId\": \"" + WORKSPACE
+                + "\", \"logs\": [{\"category\": \"AuditEvent\", \"enabled\": true}]}}");
+        given().header("Authorization", "Bearer test-token").contentType("application/json")
+                .body("{\"value\": \"s3cret\"}")
+                .when().put(DATA + "secrets/db-password?api-version=7.4").then().statusCode(200);
+        secretGet("corr-wide", wideClaims(400));
+        String other = RG + "/providers/Microsoft.OperationalInsights/workspaces/ws-kv-other";
+        String otherCustomerId = given().contentType("application/json").body("{\"location\": \"eastus\", \"properties\": {}}")
+                .when().put(other + "?api-version=2023-09-01").then().statusCode(isOneOf(200, 201))
+                .extract().path("properties.customerId");
+        setting("to-other", "{\"properties\": {\"workspaceId\": \"" + other
+                + "\", \"logs\": [{\"category\": \"AuditEvent\", \"enabled\": true}]}}");
+
+        secretGet("corr-fresh", Map.of("fresh", "x"));
+
+        assertNotNull(rows("AzureDiagnostics", "CorrelationId == 'corr-fresh'").getFirst().get("AdditionalFields"));
+        String saved = customerId;
+        customerId = otherCustomerId;
+        Map<String, Object> fresh = rows("AzureDiagnostics", "CorrelationId == 'corr-fresh'").getFirst();
+        customerId = saved;
+        assertEquals("x", fresh.get("identity_claim_fresh_s"));
+        assertNull(fresh.get("AdditionalFields"));
+    }
+
+    @Test
+    void theQueryTypesAdditionalFieldsAsDynamic() throws Exception {
+        setting("to-workspace", "{\"properties\": {\"workspaceId\": \"" + WORKSPACE
+                + "\", \"logs\": [{\"category\": \"AuditEvent\", \"enabled\": true}]}}");
+        given().header("Authorization", "Bearer test-token").contentType("application/json")
+                .body("{\"value\": \"s3cret\"}")
+                .when().put(DATA + "secrets/db-password?api-version=7.4").then().statusCode(200);
+        secretGet("corr-wide", wideClaims(400));
+
+        JsonPath result = given().contentType("application/json")
+                .body(Map.of("query", "AzureDiagnostics | where CorrelationId == 'corr-wide'"))
+                .when().post("/v1/workspaces/" + customerId + "/query").then().statusCode(200).extract().jsonPath();
+        Map<String, String> types = new LinkedHashMap<>();
+        List<Map<String, String>> columns = result.getList("tables[0].columns");
+        columns.forEach(column -> types.put(column.get("name"), column.get("type")));
+        assertEquals("dynamic", types.get("AdditionalFields"));
     }
 
     @Test

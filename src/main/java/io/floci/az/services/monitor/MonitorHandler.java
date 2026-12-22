@@ -142,6 +142,7 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
     private final ArmResourceStore<BillingFeatures> billingFeatures;
     private final MonitorMetricAlerts metricAlerts;
     private final MonitorActionGroups actionGroups;
+    private final AzureDiagnosticsColumns azureDiagnosticsColumns;
 
     /**
      * Held by a component PUT and DELETE and by a billing features PUT. A billing PUT checks that its component
@@ -196,6 +197,8 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
             BillingFeatures.class, BillingFeatures::id, key -> false);
         this.metricAlerts = new MonitorMetricAlerts(factory);
         this.actionGroups = new MonitorActionGroups(factory);
+        this.azureDiagnosticsColumns = new AzureDiagnosticsColumns(
+            workspaceId -> storedRows(workspaceId, AzureDiagnosticsColumns.TABLE));
         this.config = config;
         this.maxDecodedBodyBytes = maxBodySize.asLongValue();
     }
@@ -965,6 +968,16 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
         return Response.noContent().build();
     }
 
+    /** The records a workspace keeps of one table, as {@link #writeRecord} keeps them. */
+    private List<Map<String, Object>> storedRows(String workspaceId, String table) {
+        String prefix = workspaceId + "/" + table + "/";
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (StoredObject stored : store.scan(key -> key.startsWith(prefix))) {
+            rows.add(parseStoredData(stored));
+        }
+        return rows;
+    }
+
     /** Keeps one log record of a workspace's table, under {@code {workspaceId}/{stream}/{time}/{id}}. */
     private void writeRecord(String workspaceId, String stream, Map<String, Object> record, Instant recordTime) {
         String recordKey = String.format("%s/%s/%s/%s", workspaceId, stream, recordTime.toString(), UUID.randomUUID().toString());
@@ -1107,9 +1120,10 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
                         row = new LinkedHashMap<>(log.dedicatedRow());
                         row.put("TenantId", customerId);
                     } else {
-                        row = log.azureDiagnosticsRow(customerId);
+                        row = log.azureDiagnosticsRow(customerId, azureDiagnosticsColumns.of(customerId));
                     }
-                    writeRecord(customerId, dedicated ? log.dedicatedTable() : "AzureDiagnostics", row, log.time());
+                    writeRecord(customerId, dedicated ? log.dedicatedTable() : AzureDiagnosticsColumns.TABLE, row,
+                        log.time());
                 });
         }
     }
@@ -1203,7 +1217,9 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
         for (String col : kqlResult.columns) {
             Map<String, String> colMap = new LinkedHashMap<>();
             colMap.put("name", col);
-            String known = ActivityLogExport.TABLE.equalsIgnoreCase(cleanTable) ? ActivityLogExport.columnType(col) : null;
+            String known = ActivityLogExport.TABLE.equalsIgnoreCase(cleanTable) ? ActivityLogExport.columnType(col)
+                : AzureDiagnosticsColumns.TABLE.equalsIgnoreCase(cleanTable) ? AzureDiagnosticsColumns.columnType(col)
+                : null;
             colMap.put("type", known != null ? known
                 : determineColType(col, kqlResult.rows, kqlResult.columns.indexOf(col)));
             columnsList.add(colMap);
@@ -1293,6 +1309,7 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
         metricAlerts.clear();
         actionGroups.clear();
         store.clear();
+        azureDiagnosticsColumns.clear();
         rulesByImmutableId = null;
         workspacesByCustomerId = null;
         dropSettingsIndex();
