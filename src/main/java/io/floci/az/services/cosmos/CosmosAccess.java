@@ -37,8 +37,8 @@ import java.util.Set;
  *
  * <p>An Entra token must be signed by this emulator, within its lifetime, and issued for
  * {@code https://cosmos.azure.com} (the SDKs' default scope) or for the account's own endpoint origin, which the SDKs
- * ask for first, by the tenant of the account's subscription when the account is an ARM resource. Resource
- * tokens are refused: the emulator serves no users or permissions to issue them.
+ * ask for first (the Java SDK without the port), by the tenant of the account's subscription when the account is
+ * an ARM resource. Resource tokens are refused: the emulator serves no users or permissions to issue them.
  *
  * <p>What locks an account down to Entra ID, as Learn's "Connect to Azure Cosmos DB for NoSQL using role-based access
  * control and Microsoft Entra ID" and "Troubleshoot forbidden exceptions" describe it, with the messages of the
@@ -207,9 +207,19 @@ public class CosmosAccess {
         return query >= 0 ? path.substring(0, query) : path;
     }
 
+    /**
+     * The Java SDK asks for {@code scheme://host/.default} of its endpoint, dropping the port: an Azure account
+     * endpoint has none, so the account's origin is accepted with or without the port it is served on here.
+     */
     private static boolean audienceAccepted(String audience, String endpointOrigin) {
         String trimmed = audience.endsWith("/") ? audience.substring(0, audience.length() - 1) : audience;
-        return COSMOS_AUDIENCE.equals(trimmed) || endpointOrigin.equalsIgnoreCase(trimmed);
+        return COSMOS_AUDIENCE.equals(trimmed) || endpointOrigin.equalsIgnoreCase(trimmed)
+                || withoutPort(endpointOrigin).equalsIgnoreCase(trimmed);
+    }
+
+    private static String withoutPort(String origin) {
+        int port = origin.lastIndexOf(':');
+        return port > origin.indexOf("//") && origin.indexOf(']', port) < 0 ? origin.substring(0, port) : origin;
     }
 
     /**
