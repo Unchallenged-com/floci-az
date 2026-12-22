@@ -588,8 +588,9 @@ Emulator choices and gaps, with no source to settle them:
   knows which, so either is accepted.
 - **A copy source refused by role**: recorded copy source refusals carry the source's own refusal message and the
   `CopySourceStatusCode`, `CopySourceErrorCode` and `CopySourceErrorMessage` elements; none shows a role refusal, so
-  its message is taken from `AuthorizationPermissionMismatch`, and the `CopySource` elements are left out, as in
-  floci-az's other `CannotVerifyCopySource` answers.
+  the source's refusal is taken as `403 AuthorizationPermissionMismatch`, its status, code and message written in
+  the copy-source headers and elements from version 2024-02-04, as floci-az's other `CannotVerifyCopySource`
+  answers write them.
 - **A source in another account read with an Entra token**: the From URL operations accept a Bearer token in
   `x-ms-copy-source-authorization` for a source in any account, checked against the source account's roles. Learn
   disagrees with itself: Copy Blob and Copy Blob From URL say "a source blob in a different storage account must be

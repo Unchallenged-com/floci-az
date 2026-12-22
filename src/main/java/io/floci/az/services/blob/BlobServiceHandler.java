@@ -2001,15 +2001,15 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     /**
      * Under {@code strict-data-roles}, the source read by a Bearer token whose principal holds no role allowing
      * {@code blobs/read} on it. Recorded refusals of a copy source (2025, 2026) are {@code 403 CannotVerifyCopySource}
-     * carrying the message of the source's own refusal; the role refusal's message is
-     * {@code AuthorizationPermissionMismatch}'s.
+     * carrying the source's own refusal: here {@code 403 AuthorizationPermissionMismatch}, its status, code and
+     * message in the copy-source headers and elements as {@link #copySourceRefused} writes them.
      */
     private Response copySourceRoleRefusal(AzureRequest request, String authorization, CopySource source) {
         if (accessGate.copySourceReadable(request, authorization, source.account(), source.container())) {
             return null;
         }
-        return cannotVerifyCopySource(Response.Status.FORBIDDEN.getStatusCode(),
-                StorageAccessRefusal.permissionMismatch().message());
+        StorageAccessRefusal refusal = StorageAccessRefusal.permissionMismatch();
+        return copySourceRefused(request, refusal.status(), refusal.code(), refusal.message());
     }
 
     private static Response cannotVerifyCopySourceSas(int status) {

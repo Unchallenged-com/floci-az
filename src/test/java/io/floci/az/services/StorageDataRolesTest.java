@@ -21,6 +21,7 @@ import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 
 /**
  * {@code parity-overrides.strict-data-roles} on Blob, Queue and Table, with {@code strict-storage-access} verifying
@@ -216,6 +217,38 @@ class StorageDataRolesTest {
                 .header("x-ms-copy-source-authorization", "Bearer " + token)
                 .put("/rolesurl/dst/from-url").then().statusCode(201);
         bearer().get("/rolesurl/dst/from-url").then().statusCode(200).body(equalTo("source"));
+    }
+
+    @Test
+    void aRoleRefusedCopySourceIsDetailedFromVersion20240204() {
+        createAccount("rolesdetail");
+        String contributor = assign(account("rolesdetail"), BLOB_CONTRIBUTOR);
+        bearer().put("/rolesdetail/src?restype=container").then().statusCode(201);
+        bearer().put("/rolesdetail/dst?restype=container").then().statusCode(201);
+        bearer().header("x-ms-blob-type", "BlockBlob").body("source").put("/rolesdetail/src/b").then().statusCode(201);
+        unassign(contributor);
+        assign(account("rolesdetail") + "/blobServices/default/containers/dst", BLOB_CONTRIBUTOR);
+        String source = "http://localhost/rolesdetail/src/b";
+        String message = "This request is not authorized to perform this operation using this permission.";
+
+        given().auth().oauth2(token).header("x-ms-version", "2025-11-05").header("x-ms-copy-source", source)
+                .put("/rolesdetail/dst/async").then().statusCode(403)
+                .header("x-ms-error-code", "CannotVerifyCopySource")
+                .header("x-ms-copy-source-status-code", "403")
+                .header("x-ms-copy-source-error-code", MISMATCH)
+                .body(containsString("<CopySourceStatusCode>403</CopySourceStatusCode>"))
+                .body(containsString("<CopySourceErrorCode>" + MISMATCH + "</CopySourceErrorCode>"))
+                .body(containsString("<CopySourceErrorMessage>" + message + "</CopySourceErrorMessage>"));
+        given().auth().oauth2(token).header("x-ms-version", "2025-11-05").header("x-ms-blob-type", "BlockBlob")
+                .header("x-ms-copy-source", source).header("x-ms-copy-source-authorization", "Bearer " + token)
+                .put("/rolesdetail/dst/from-url").then().statusCode(403)
+                .header("x-ms-error-code", "CannotVerifyCopySource")
+                .header("x-ms-copy-source-status-code", "403")
+                .header("x-ms-copy-source-error-code", MISMATCH)
+                .body(containsString("<CopySourceErrorCode>" + MISMATCH + "</CopySourceErrorCode>"));
+        bearer().header("x-ms-copy-source", source).put("/rolesdetail/dst/async").then().statusCode(403)
+                .header("x-ms-copy-source-error-code", nullValue())
+                .body(not(containsString("<CopySourceErrorCode>")));
     }
 
     @Test
