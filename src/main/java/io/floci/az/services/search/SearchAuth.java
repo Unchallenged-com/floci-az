@@ -7,6 +7,7 @@ import io.floci.az.core.arm.ArmJson;
 import io.floci.az.core.cloud.CloudCatalog;
 import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.cloud.CloudSuffix;
+import io.floci.az.services.entra.TokenValidator;
 import io.floci.az.services.search.SearchModels.SearchServiceResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -23,12 +24,14 @@ import java.util.Optional;
  * and the caller must send one of its admin keys in {@code api-key}, or a Bearer token where the service takes
  * one. A service takes a Bearer token when its {@code authOptions} is {@code aadOrApiKey}, or when it disables
  * local authentication ({@code disableLocalAuth: true}), which also refuses every key. The default
- * {@code apiKeyOnly} means "only the API key can be used". A Bearer token is not validated: {@code strict-tokens}
- * applies to ARM requests only.
+ * {@code apiKeyOnly} means "only the API key can be used". A Bearer token must be one this emulator's Entra issued
+ * for search ({@code https://search.azure.com} in the public cloud): signed by its key, within its lifetime, from an
+ * issuer of its tenant. No role is checked.
  *
  * <p>The refusals are the ones a real service answers: a request with no credential is {@code 401} with a Bearer
- * challenge naming the tenant's authority and the search audience, a Bearer token the service does not take is
- * {@code 401} {@code invalid_token}, both with no body, and a key that is not the service's is {@code 403}.
+ * challenge naming the tenant's authority and the search audience, a Bearer token the service does not take, or
+ * that fails validation, is {@code 401} {@code invalid_token}, all with no body, and a key that is not the
+ * service's is {@code 403}.
  */
 @ApplicationScoped
 public class SearchAuth {
@@ -41,10 +44,12 @@ public class SearchAuth {
             + " error=\"invalid_token\" error_description=\"Authentication token failed validation.\"";
 
     private final EmulatorConfig config;
+    private final TokenValidator tokenValidator;
 
     @Inject
-    public SearchAuth(EmulatorConfig config) {
+    public SearchAuth(EmulatorConfig config, TokenValidator tokenValidator) {
         this.config = config;
+        this.tokenValidator = tokenValidator;
     }
 
     /** Whether the strict key check runs, so the caller must look the service up. */
@@ -79,7 +84,7 @@ public class SearchAuth {
         }
         String authorization = req.headers().getHeaderString("Authorization");
         if (authorization != null && authorization.regionMatches(true, 0, BEARER_PREFIX, 0, BEARER_PREFIX.length())) {
-            return takesTokens(service.get()) ? Optional.empty()
+            return takesTokens(service.get()) && acceptsToken(req, authorization) ? Optional.empty()
                     : Optional.of(SearchErrors.unauthorized(INVALID_TOKEN_CHALLENGE));
         }
         String key = req.headers().getHeaderString(API_KEY_HEADER);
@@ -110,6 +115,16 @@ public class SearchAuth {
             return PUBLIC_AUDIENCE;
         }
         return cloud.suffix(CloudSuffix.SEARCH).map(suffix -> "https://" + suffix).orElse(PUBLIC_AUDIENCE);
+    }
+
+    /**
+     * Whether {@code authorization} carries a token this emulator's Entra issued for search in the request's cloud,
+     * with or without a trailing slash.
+     */
+    private boolean acceptsToken(AzureRequest req, String authorization) {
+        String audience = audience(SearchArmService.cloud(req));
+        return tokenValidator.validate(authorization, aud -> audience.equals(aud) || (audience + "/").equals(aud))
+                .isEmpty();
     }
 
     /** Whether the service takes Microsoft Entra tokens: {@code aadOrApiKey}, or local authentication disabled. */

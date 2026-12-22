@@ -405,7 +405,7 @@ floci-az:
       default-tenant-id: "00000000-0000-0000-0000-000000000002"
       # issuer:                     # optional override; default {baseUrl}/{tenant}/v2.0
       token-lifetime-seconds: 3599
-      validate-tokens: false        # true: ARM requests must carry a valid token (same as parity-overrides.strict-tokens)
+      validate-tokens: false        # true: ARM and Key Vault requests must carry a valid token (same as parity-overrides.strict-tokens)
       validate-client-credentials: false   # true: check clients, secrets and managed identity assertions
       validate-user-credentials: false     # true: check directory passwords and account status
       # signing-key-path:           # optional; default {storage.persistent-path}/entra
@@ -422,10 +422,10 @@ floci-az:
 | `validate-user-credentials` | `FLOCI_AZ_SERVICES_ENTRA_VALIDATE_USER_CREDENTIALS` | `false` |
 | `signing-key-path` | `FLOCI_AZ_SERVICES_ENTRA_SIGNING_KEY_PATH` | `{storage.persistent-path}/entra` |
 
-> `validate-tokens: true` turns on [token verification](arm.md#token-verification) for ARM requests. Data planes
-> still accept any Bearer token whatever its value, except Blob, Queue and Table under
+> `validate-tokens: true` turns on [token verification](arm.md#token-verification) for ARM and Key Vault requests.
+> The other data planes still accept any Bearer token whatever its value, except Blob, Queue and Table under
 > `parity-overrides.strict-storage-access`, which take only tokens this Entra issued for storage
-> ([Blob access checks](blob.md#access-checks)).
+> ([Blob access checks](blob.md#access-checks)), and Azure AI Search under `strict-search-keys`.
 
 > **Keep `enabled: true` unless you have a reason not to.** The OAuth2 token endpoint
 > (`/{tenant}/oauth2/v2.0/token`) is served by this service. Disabling Entra makes that endpoint

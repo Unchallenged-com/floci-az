@@ -1,5 +1,6 @@
 package io.floci.az.services.search;
 
+import io.floci.az.services.entra.EntraStore;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -31,6 +32,8 @@ class SearchAuthTest {
     private static final String ARM_SERVICE = "/subscriptions/5ea4c400-0000-4000-8000-000000000003/resourceGroups/rg"
             + "/providers/Microsoft.Search/searchServices/" + SERVICE;
     private static final String ARM_API = "?api-version=2025-05-01";
+    private static final String INVALID_TOKEN = "Bearer realm=\"Azure Cognitive Search\" error=\"invalid_token\""
+            + " error_description=\"Authentication token failed validation.\"";
     private static final String INDEXES = "/" + SERVICE + "-search/indexes?api-version=2025-09-01";
 
     @BeforeEach
@@ -38,6 +41,15 @@ class SearchAuthTest {
         given().post("/_floci/state/reset").then().statusCode(200);
         given().contentType("application/json").body("{\"location\": \"westus\", \"sku\": {\"name\": \"basic\"}}")
             .when().put(ARM_SERVICE + ARM_API).then().statusCode(201);
+    }
+
+    private static String tokenFor(String resource) {
+        return given().formParam("grant_type", "client_credentials")
+            .formParam("client_id", EntraStore.DEV_CLIENT_ID)
+            .formParam("client_secret", EntraStore.DEV_CLIENT_SECRET)
+            .formParam("scope", resource + "/.default")
+            .when().post("/00000000-0000-0000-0000-000000000002/oauth2/v2.0/token")
+            .then().statusCode(200).extract().path("access_token");
     }
 
     private static String adminKey(String which) {
@@ -101,8 +113,7 @@ class SearchAuthTest {
 
         // Azure: 401 invalid_token with no body.
         given().header("Authorization", "Bearer any-token").when().get(INDEXES).then().statusCode(401)
-            .header("WWW-Authenticate", equalTo("Bearer realm=\"Azure Cognitive Search\" error=\"invalid_token\""
-                    + " error_description=\"Authentication token failed validation.\""))
+            .header("WWW-Authenticate", equalTo(INVALID_TOKEN))
             .body(emptyString());
         given().header("Authorization", "Bearer any-token").header("api-key", adminKey("primaryKey"))
             .when().get(INDEXES).then().statusCode(401);
@@ -114,9 +125,22 @@ class SearchAuthTest {
             .body("{\"properties\": {\"authOptions\": {\"aadOrApiKey\": {\"aadAuthFailureMode\": \"http403\"}}}}")
             .when().patch(ARM_SERVICE + ARM_API).then().statusCode(200);
 
-        given().header("Authorization", "Bearer any-token").when().get(INDEXES).then().statusCode(200);
+        given().auth().oauth2(tokenFor("https://search.azure.com")).when().get(INDEXES).then().statusCode(200);
         given().header("api-key", adminKey("primaryKey")).when().get(INDEXES).then().statusCode(200);
         given().header("api-key", "not-a-key").when().get(INDEXES).then().statusCode(403);
+    }
+
+    @Test
+    void aTokenTheServiceCannotValidateIsInvalidToken() {
+        given().contentType("application/json")
+            .body("{\"properties\": {\"authOptions\": {\"aadOrApiKey\": {\"aadAuthFailureMode\": \"http403\"}}}}")
+            .when().patch(ARM_SERVICE + ARM_API).then().statusCode(200);
+
+        for (String token : new String[] {"any-token", tokenFor("https://management.azure.com")}) {
+            given().auth().oauth2(token).when().get(INDEXES).then().statusCode(401)
+                .header("WWW-Authenticate", equalTo(INVALID_TOKEN))
+                .body(emptyString());
+        }
     }
 
     @Test
@@ -126,7 +150,7 @@ class SearchAuthTest {
             .when().patch(ARM_SERVICE + ARM_API).then().statusCode(200);
 
         given().header("api-key", key).when().get(INDEXES).then().statusCode(403);
-        given().header("Authorization", "Bearer any-token").when().get(INDEXES).then().statusCode(200);
+        given().auth().oauth2(tokenFor("https://search.azure.com")).when().get(INDEXES).then().statusCode(200);
     }
 
     @Test

@@ -161,8 +161,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
     }
 
     /**
-     * Whether an ARM request whose Bearer token is missing, not signed by the Entra signing key, expired, or issued
-     * for another audience is refused with {@code 401}. On from {@code parity: strict} or
+     * Whether an ARM or Key Vault request whose Bearer token is missing, not signed by the Entra signing key, expired,
+     * or issued for another audience is refused with {@code 401}. On from {@code parity: strict} or
      * {@code entra.validate-tokens}; {@code parity-overrides.strict-tokens} overrides both either way.
      */
     default boolean strictTokens() {
@@ -784,7 +784,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         long tokenLifetimeSeconds();
 
         /**
-         * Another way to turn on {@link EmulatorConfig#strictTokens()}, which checks tokens on ARM requests.
+         * Another way to turn on {@link EmulatorConfig#strictTokens()}, which checks tokens on ARM and Key Vault requests.
          * {@code parity-overrides.strict-tokens} wins when both are set.
          */
         @WithDefault("false")
