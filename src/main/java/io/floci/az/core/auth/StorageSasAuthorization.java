@@ -126,6 +126,23 @@ public class StorageSasAuthorization {
      * and later) or Write ({@code w}). Learn's Move-AzDataLakeGen2Item renames with a container SAS of read, write and
      * delete, and Hadoop ABFS with {@code racwdl}, so the permissions from before Move still rename.
      */
+    /**
+     * Data Lake Set Access Control with a service or user delegation SAS (version 2020-02-10 and later): Permissions
+     * ({@code p}) to set POSIX permissions or an ACL, Ownership ({@code o}) to set the owner or the owning group, both
+     * for a request that sets both. A request that sets neither needs Permissions. An older SAS, which has neither
+     * letter, and an account SAS keep Write ({@code w}).
+     */
+    public Optional<Response> authorizeAccessControl(AzureRequest request, String container, String path,
+                                                     StorageSasToken token, boolean setsOwnership,
+                                                     boolean setsPermissions) {
+        if (token.isAccountSas()) {
+            return authorize(request, container, path, token, Operation.WRITE);
+        }
+        Operation operation = setsOwnership && setsPermissions ? Operation.ACCESS_CONTROL_OWNERSHIP_AND_PERMISSIONS
+            : setsOwnership ? Operation.ACCESS_CONTROL_OWNERSHIP : Operation.ACCESS_CONTROL_PERMISSIONS;
+        return authorize(request, container, path, token, operation);
+    }
+
     public Optional<Response> authorizeRenameDestination(
             AzureRequest request, String container, String path, StorageSasToken token) {
         return authorize(request, container, path, token, Operation.RENAME_DESTINATION);
@@ -620,9 +637,33 @@ public class StorageSasAuthorization {
             boolean allowedBy(StorageSasToken token) {
                 return grantsMove(token) || (token.hasPermission('r') && token.hasPermission('d'));
             }
+        },
+        ACCESS_CONTROL_PERMISSIONS {
+            @Override
+            boolean allowedBy(StorageSasToken token) {
+                return hasAccessControlLetters(token) ? token.hasPermission('p') : token.hasPermission('w');
+            }
+        },
+        ACCESS_CONTROL_OWNERSHIP {
+            @Override
+            boolean allowedBy(StorageSasToken token) {
+                return hasAccessControlLetters(token) ? token.hasPermission('o') : token.hasPermission('w');
+            }
+        },
+        ACCESS_CONTROL_OWNERSHIP_AND_PERMISSIONS {
+            @Override
+            boolean allowedBy(StorageSasToken token) {
+                return hasAccessControlLetters(token) ? token.hasPermission('o') && token.hasPermission('p')
+                    : token.hasPermission('w');
+            }
         };
 
         abstract boolean allowedBy(StorageSasToken token);
+
+        /** Ownership ({@code o}) and Permissions ({@code p}) exist from SAS version 2020-02-10. */
+        private static boolean hasAccessControlLetters(StorageSasToken token) {
+            return token.version().compareTo("2020-02-10") >= 0;
+        }
 
         /** Move ({@code m}) exists from SAS version 2020-02-10; an older SAS does not grant it. */
         private static boolean grantsMove(StorageSasToken token) {

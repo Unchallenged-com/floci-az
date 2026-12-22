@@ -1,6 +1,7 @@
 package io.floci.az.services;
 
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,6 +22,7 @@ import static org.hamcrest.Matchers.equalTo;
 class BlobServiceSasTest {
     private static final String KEY = "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==";
     private static final String BASE = "/devstoreaccount1/service-sas";
+    private static final String DFS = "devstoreaccount1.dfs.core.windows.net";
 
     @BeforeEach
     void setup() {
@@ -150,10 +152,57 @@ class BlobServiceSasTest {
     }
 
     @Test
+    void dataLakeSetAccessControlTakesThePermissionsAndOwnershipSasPermissions() throws Exception {
+        given().header("Host", DFS).queryParam("resource", "file").put("/service-sas/acl-file").then().statusCode(201);
+
+        // Write covers content, properties and metadata, not POSIX permissions or ACLs.
+        setAccessControl("acl-file", sas("w", "b", "acl-file", "2020-02-10"), "x-ms-permissions", "0750")
+                .statusCode(403).header("x-ms-error-code", "AuthorizationPermissionMismatch");
+        setAccessControl("acl-file", sas("p", "b", "acl-file", "2020-02-10"), "x-ms-permissions", "0750").statusCode(200);
+        setAccessControl("acl-file", sas("p", "b", "acl-file", "2020-02-10"), "x-ms-acl", "user::rwx,group::r-x,other::---")
+                .statusCode(200);
+
+        // Ownership sets the owner and the owning group; Permissions does not.
+        setAccessControl("acl-file", sas("p", "b", "acl-file", "2020-02-10"), "x-ms-owner", "new-owner")
+                .statusCode(403).header("x-ms-error-code", "AuthorizationPermissionMismatch");
+        setAccessControl("acl-file", sas("p", "b", "acl-file", "2020-02-10"), "x-ms-group", "new-group")
+                .statusCode(403).header("x-ms-error-code", "AuthorizationPermissionMismatch");
+        setAccessControl("acl-file", sas("o", "b", "acl-file", "2020-02-10"), "x-ms-owner", "new-owner").statusCode(200);
+        setAccessControl("acl-file", sas("o", "b", "acl-file", "2020-02-10"), "x-ms-group", "new-group").statusCode(200);
+        setAccessControl("acl-file", sas("o", "b", "acl-file", "2020-02-10"), "x-ms-acl", "user::rwx,group::rwx,other::---")
+                .statusCode(403).header("x-ms-error-code", "AuthorizationPermissionMismatch");
+
+        // A request that changes both needs both.
+        given().header("Host", DFS).queryParams(sas("op", "b", "acl-file", "2020-02-10"))
+                .queryParam("action", "setAccessControl")
+                .header("x-ms-owner", "final-owner").header("x-ms-permissions", "0700")
+                .patch("/service-sas/acl-file").then().statusCode(200);
+        given().header("Host", DFS).queryParam("action", "getAccessControl").head("/service-sas/acl-file")
+                .then().statusCode(200)
+                .header("x-ms-owner", "final-owner")
+                .header("x-ms-group", "new-group")
+                .header("x-ms-permissions", "rwx------");
+    }
+
+    @Test
+    void dataLakeSetAccessControlKeepsWriteForSasVersionsWithoutPermissionsAndOwnership() throws Exception {
+        given().header("Host", DFS).queryParam("resource", "file").put("/service-sas/old-acl").then().statusCode(201);
+        // Permissions and Ownership exist from version 2020-02-10; an older SAS has only Write to offer.
+        setAccessControl("old-acl", sas("w", "b", "old-acl", "2019-12-12"), "x-ms-permissions", "0750").statusCode(200);
+        setAccessControl("old-acl", sas("w", "b", "old-acl", "2019-12-12"), "x-ms-owner", "old-owner").statusCode(200);
+    }
+
+    @Test
     void incompleteDelegationTokenCannotFallBackToServiceSigning() throws Exception {
         var sas = sas("r", "b", "file", "2020-12-06");
         sas.put("sktid", "incomplete-delegation");
         given().queryParams(sas).get(BASE + "/file").then().statusCode(403);
+    }
+
+    private static ValidatableResponse setAccessControl(String path, Map<String, String> sas, String header,
+                                                        String value) {
+        return given().header("Host", DFS).queryParams(sas).queryParam("action", "setAccessControl")
+                .header(header, value).patch("/service-sas/" + path).then();
     }
 
     private Map<String, String> sas(String permissions, String resource, String path, String version) throws Exception {

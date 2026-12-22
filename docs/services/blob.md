@@ -527,7 +527,10 @@ directory SAS, a blob SAS (`m`) and an account SAS (`srt=o`, `wd` or `cd`), and 
 SAS of its own (a source SAS of `m` alone with a destination SAS of `m` alone was enough, at container, directory
 and blob scope). A user delegation SAS follows the same rule, and a source whose query holds no SAS (such as
 `?timeout=30`) counts as bare (live probe, 2026-12-13: with a user delegation SAS on the destination, a bare source
-and `?timeout=30` got that `403`, and a user delegation SAS on the source renamed). A rename authorized by Shared Key or Bearer takes a bare source. A
+and `?timeout=30` got that `403`, and a user delegation SAS on the source renamed). A rename authorized by Shared Key or Bearer takes a bare source. Data Lake Set Access Control with a service or user delegation SAS of version 2020-02-10 or later
+needs Permissions (`p`) to set `x-ms-permissions` or `x-ms-acl`, Ownership (`o`) to set `x-ms-owner` or
+`x-ms-group`, and both to set both, as Create a service SAS's permission table describes them; Write (`w`) no
+longer does. An older SAS, which has neither letter, and an account SAS still need Write. A
 SAS that is short of the permission gets
 `403 AuthorizationPermissionMismatch`. A SAS that starts in the future or has expired gets `403 AuthenticationFailed`. Delete Blob Version (`x`), Permanent
 Delete (`y`) and immutability policies (`i`) are not modeled, so those letters are never needed.
