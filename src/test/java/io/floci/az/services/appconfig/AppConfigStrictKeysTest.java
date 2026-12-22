@@ -292,6 +292,22 @@ class AppConfigStrictKeysTest {
                         + "transferred your subscription and see this error message, please try back later.\""));
     }
 
+    /**
+     * A store's endpoint is its name as a host name, which DNS compares case-insensitively, so a path naming the store
+     * with uppercase letters is checked against that store's keys and tenant.
+     */
+    @Test
+    void aStoreNamedWithUppercaseLettersIsCheckedAsThatStore() throws Exception {
+        List<Map<String, Object>> keys = createStore("case-store");
+        String path = "/Case-Store-appconfig/kv" + KV_QUERY;
+        signed(keys.get(0), "GET", path, "").get(path).then().statusCode(200);
+        given().auth().oauth2(token(OTHER_TENANT, "https://appconfig.azure.com")).get(path).then().statusCode(401)
+                .header("WWW-Authenticate", equalTo("HMAC-SHA256, Bearer error=\"invalid_token\", "
+                        + "error_description=\"The access token is from the wrong issuer. It must match the AD tenant "
+                        + "associated with the subscription to which the configuration store belongs. If you just "
+                        + "transferred your subscription and see this error message, please try back later.\""));
+    }
+
     @Test
     void aRefusedWriteStoresNothing() throws Exception {
         List<Map<String, Object>> keys = createStore("refused-store");
