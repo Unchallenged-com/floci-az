@@ -301,10 +301,14 @@ public class CosmosArmService implements StoreIndexSource, GlobalNameSource, Res
     public record AccountAccess(String id, String tenantId, boolean localAuthDisabled) {
     }
 
-    /** The settings of the ARM account served as {@code dataAccount}; empty for an account only the data plane has. */
+    /**
+     * The settings of the ARM account served as {@code dataAccount}, in any case: on Azure it is a host name, which DNS
+     * reads case-insensitively. Empty for an account only the data plane has.
+     */
     public Optional<AccountAccess> accountAccess(String dataAccount) {
+        String wanted = dataPlaneAccount(dataAccount);
         return accounts.all().stream().map(ArmResourceStore.Stored::value)
-                .filter(account -> dataPlaneAccount(String.valueOf(account.get("name"))).equals(dataAccount))
+                .filter(account -> dataPlaneAccount(String.valueOf(account.get("name"))).equals(wanted))
                 .findFirst()
                 .map(account -> {
                     String id = idOf(account);
