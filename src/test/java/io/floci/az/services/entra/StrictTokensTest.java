@@ -98,6 +98,24 @@ class StrictTokensTest {
     }
 
     @Test
+    void aClientCredentialsTokenAskedWithOidcScopesIsForTheResourceScope() {
+        // MSAL adds openid, profile and offline_access to every request, in no set order.
+        for (String scope : new String[] {
+            "openid profile offline_access https://management.azure.com/.default",
+            "https://management.azure.com/.default openid profile offline_access",
+            "offline_access https://management.azure.com/.default openid profile"}) {
+            String token = given().formParam("grant_type", "client_credentials")
+                .formParam("client_id", EntraStore.DEV_CLIENT_ID)
+                .formParam("client_secret", EntraStore.DEV_CLIENT_SECRET)
+                .formParam("scope", scope)
+                .when().post("/" + TENANT + "/oauth2/v2.0/token")
+                .then().statusCode(200).extract().path("access_token");
+            given().auth().oauth2(token).when().get("/subscriptions" + API)
+                .then().statusCode(200);
+        }
+    }
+
+    @Test
     void aTokenForAnotherServiceIsInvalidAuthenticationTokenAudience() {
         given().auth().oauth2(tokenFor("https://vault.azure.net")).when().get("/subscriptions" + API)
             .then().statusCode(401)
