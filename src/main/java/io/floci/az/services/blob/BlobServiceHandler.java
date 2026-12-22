@@ -2342,7 +2342,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     }
 
     private Response setDataLakeAccessControl(AzureRequest request, String filesystem, String path) {
-        Response authFailure = authorizeWrite(request, filesystem, path);
+        Response authFailure = authorizeAccessControl(request, filesystem, path);
         if (authFailure != null) {
             return authFailure;
         }
@@ -5319,6 +5319,17 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         return storageSas(request)
                 .flatMap(token -> sasAuthorization.authorizeWrite(
                         request, containerName, blobName, token))
+                .orElse(null);
+    }
+
+    private Response authorizeAccessControl(AzureRequest request, String containerName, String path) {
+        boolean setsOwnership = request.headers().getHeaderString("x-ms-owner") != null
+                || request.headers().getHeaderString("x-ms-group") != null;
+        boolean setsPermissions = request.headers().getHeaderString("x-ms-permissions") != null
+                || request.headers().getHeaderString("x-ms-acl") != null;
+        return storageSas(request)
+                .flatMap(token -> sasAuthorization.authorizeAccessControl(
+                        request, containerName, path, token, setsOwnership, setsPermissions))
                 .orElse(null);
     }
 
