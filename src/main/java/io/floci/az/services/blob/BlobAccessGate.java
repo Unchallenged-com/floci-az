@@ -6,6 +6,7 @@ import io.floci.az.core.AuthType;
 import io.floci.az.core.AzureRequest;
 import io.floci.az.core.SyntheticHttpHeaders;
 import io.floci.az.core.auth.AuthenticationFailed;
+import io.floci.az.core.auth.BearerClaims;
 import io.floci.az.core.auth.StorageAccessRefusal;
 import io.floci.az.core.auth.StorageAudiences;
 import io.floci.az.core.auth.StorageChallenge;
@@ -121,7 +122,8 @@ public class BlobAccessGate {
         if (unauthenticated.isPresent()) {
             return unauthenticated;
         }
-        if (agentRefused(request, token.get(), container, blob, namespace)) {
+        if (agentRefused(request, token.get(), container, blob, namespace)
+                || authorizedObjectIdRefused(request, token.get(), container, blob, namespace)) {
             return Optional.of(StorageAccessRefusal.permissionMismatch().toXml());
         }
         if (isBatch(request, blob)) {
@@ -155,6 +157,73 @@ public class BlobAccessGate {
         }
         Optional<StorageDataRoles.Caller> agent = dataRoles.agent(request, token.agentObjectId());
         return agent.isPresent() && DataLakeAclChecks.refuses(namespace, request, container, blob, agent.get());
+    }
+
+    /**
+     * Under {@code strict-data-roles}, whether a Data Lake Set Access Control with a user delegation SAS naming a
+     * {@code saoid} oversteps what Learn's "Create a user delegation SAS" lets that object id change ("Specify a signed
+     * user object ID for a security principal"): a new owner must be the object id itself, a new owning group one it
+     * is a member of in the account's tenant, and new permissions or a new ACL need it to own the path or the SAS to
+     * grant Ownership ({@code o}) besides Permissions ({@code p}). Nothing else is checked against the ACLs: "No
+     * additional permission check on POSIX ACLs is performed".
+     */
+    private boolean authorizedObjectIdRefused(AzureRequest request, StorageSasToken token, String container,
+                                              String blob, DataLakeNamespace namespace) {
+        String objectId = token.preauthorizedAgentObjectId();
+        if (!token.isUserDelegation() || objectId == null || !namespace.hierarchical() || container.isEmpty()) {
+            return false;
+        }
+        if (!BlobServiceHandler.isDataLakeRequest(request)
+                || !"setAccessControl".equals(request.queryParams().get("action"))) {
+            return false;
+        }
+        Optional<StorageDataRoles.Caller> agent = dataRoles.agent(request, objectId);
+        return agent.isPresent() && DataLakeAclChecks.overstepsAuthorizedObjectId(namespace, request, container, blob,
+                agent.get(), token.hasPermission('o') && token.hasPermission('p'));
+    }
+
+    /**
+     * Which paths Data Lake Set Access Control Recursive may change, under {@code strict-data-roles}: every path for
+     * a caller whose roles allow {@code modifyPermissions}, and for Shared Key, an account or service SAS, or a user
+     * delegation SAS that names no object id; otherwise the paths the caller owns, as Learn's "Set ACLs recursively"
+     * prerequisites have it ("Owning user of the target container or directory to which you plan to apply ACL
+     * settings. To set ACLs recursively, this includes all child items"). A user delegation SAS's {@code suoid} must
+     * own each path even with Ownership and Permissions in the SAS, as the Java SDK's recorded live test
+     * {@code setACLRecursiveContinueOnFailure} shows; a {@code saoid} must own it unless the SAS grants both
+     * ({@link #authorizedObjectIdRefused}). Each path refused is reported in the response, not the request refused.
+     */
+    public Predicate<DataLakeNamespace.Path> accessControlChangeable(AzureRequest request, String container,
+                                                                     String path) {
+        AuthContext auth = request.authContext();
+        if (!config.strictStorageAccess() || !config.strictDataRoles() || auth == null) {
+            return entry -> true;
+        }
+        if (auth.type() == AuthType.SAS) {
+            Optional<StorageSasToken> token = auth.storageSas();
+            if (token.isEmpty() || !token.get().isUserDelegation()) {
+                return entry -> true;
+            }
+            if (token.get().agentObjectId() != null) {
+                return ownedBy(token.get().agentObjectId());
+            }
+            String authorized = token.get().preauthorizedAgentObjectId();
+            boolean ownership = token.get().hasPermission('o') && token.get().hasPermission('p');
+            return authorized == null || ownership ? entry -> true : ownedBy(authorized);
+        }
+        if (auth.type() != AuthType.BEARER) {
+            return entry -> true;
+        }
+        Optional<StorageDataRoles.Operation> operation = DataLakeRoleActions.of(request, container, path)
+                .map(DataLakeRoleActions::onHierarchicalNamespace);
+        if (dataRoles.refusal(request, operation, caller -> false).isEmpty()) {
+            return entry -> true;
+        }
+        String objectId = BearerClaims.parse(request.headers().getHeaderString("Authorization")).oid();
+        return objectId == null ? entry -> false : ownedBy(objectId);
+    }
+
+    private static Predicate<DataLakeNamespace.Path> ownedBy(String objectId) {
+        return entry -> objectId.equalsIgnoreCase(entry.owner());
     }
 
     /**

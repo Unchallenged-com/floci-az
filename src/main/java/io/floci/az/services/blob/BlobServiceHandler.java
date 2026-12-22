@@ -62,6 +62,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.NavigableSet;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -70,6 +71,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -146,6 +148,11 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private static final String DATALAKE_FILESYSTEM_PROPERTIES_KEY = "DataLakeFilesystemProperties";
     private static final String DATALAKE_DEFAULT_FILE_ACL = "user::rw-,group::r--,other::---";
     private static final String DATALAKE_DEFAULT_DIRECTORY_ACL = "user::rwx,group::r-x,other::---";
+    private static final Set<String> ACL_CHANGE_MODES = Set.of("set", "modify", "remove");
+    private static final int ACL_CHANGE_MAX_RECORDS = 2000;
+    /** The message of each path Set Access Control Recursive may not change, as the Java SDK's recordings show it. */
+    private static final String ACL_CHANGE_REFUSED =
+            "This request is not authorized to perform this operation using this permission.";
     private static final Map<String, String> BLOB_HTTP_PROPERTY_HEADERS = Map.of(
             "x-ms-blob-cache-control", HttpHeaders.CACHE_CONTROL,
             "x-ms-blob-content-disposition", "Content-Disposition",
@@ -310,6 +317,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 } else if (dataLakeRequest && ("PUT".equalsIgnoreCase(method) || "PATCH".equalsIgnoreCase(method))
                         && "setAccessControl".equals(action)) {
                     response = setDataLakeAccessControl(request, containerName, null);
+                } else if (dataLakeRequest && ("PUT".equalsIgnoreCase(method) || "PATCH".equalsIgnoreCase(method))
+                        && "setAccessControlRecursive".equals(action)) {
+                    response = setDataLakeAccessControlRecursive(request, containerName, null);
                 } else if (dataLakeRequest && "PUT".equalsIgnoreCase(method)
                         && "setProperties".equals(action)) {
                     response = setDataLakePathProperties(request, containerName, null);
@@ -368,6 +378,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 } else if (dataLakeRequest && ("PUT".equalsIgnoreCase(method) || "PATCH".equalsIgnoreCase(method))
                         && "setAccessControl".equals(action)) {
                     response = setDataLakeAccessControl(request, containerName, blobName);
+                } else if (dataLakeRequest && ("PUT".equalsIgnoreCase(method) || "PATCH".equalsIgnoreCase(method))
+                        && "setAccessControlRecursive".equals(action)) {
+                    response = setDataLakeAccessControlRecursive(request, containerName, blobName);
                 } else if (dataLakeRequest && "POST".equalsIgnoreCase(method)
                         && request.headers().getHeaderString("x-ms-lease-action") != null) {
                     response = leaseDataLakePath(request, containerName, blobName);
@@ -2434,11 +2447,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
             if (aclHeader != null) {
                 metadata.put(DATALAKE_ACL_KEY, aclHeader);
                 if (permissionHeader == null || permissionHeader.isBlank()) {
-                    String derived = permissionsFromAcl(aclHeader, state.directory());
-                    if (isExtendedAcl(aclHeader) && !derived.endsWith("+")) {
-                        derived += "+";
-                    }
-                    metadata.put(DATALAKE_PERMISSIONS_KEY, derived);
+                    metadata.put(DATALAKE_PERMISSIONS_KEY, aclPermissions(aclHeader, state.directory()));
                 }
             }
 
@@ -2452,6 +2461,170 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                     .header("ETag", etag)
                     .build();
         });
+    }
+
+    /**
+     * Path - Update with {@code action=setAccessControlRecursive} (Learn's Path - Update): {@code x-ms-acl} applied to
+     * the path and every path below it, in name order from the path itself, as {@code mode} says
+     * ({@link DataLakeAcl#changed}), at most {@code maxRecords} paths per call (2,000 when omitted or larger) from
+     * where the previous call's {@code x-ms-continuation} token left off. A path the caller may not change
+     * ({@link BlobAccessGate#accessControlChangeable}) is listed in {@code failedEntries} with the message the Java
+     * SDK's recorded live tests show; with {@code forceFlag} false, the default, the call stops there with no
+     * continuation token: "Continuation token will only be returned when forceFlag is true in case of user errors".
+     */
+    private Response setDataLakeAccessControlRecursive(AzureRequest request, String filesystem, String path) {
+        Response authFailure = authorizeAccessControl(request, filesystem, path);
+        if (authFailure != null) {
+            return authFailure;
+        }
+        String account = request.accountName();
+        if (!isHierarchicalNamespaceEnabled(account)) {
+            return new AzureErrorResponse("HierarchicalNamespaceNotEnabled",
+                    "This operation is only supported on a hierarchical namespace account.")
+                    .toDataLakeJsonResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
+        Map<String, String> query = request.queryParams();
+        String mode = query.get("mode");
+        int maxRecords = aclChangeMaxRecords(query.get("maxRecords"));
+        String resumeFrom = aclChangeResumePoint(query.get("continuation"));
+        if (mode == null || !ACL_CHANGE_MODES.contains(mode) || maxRecords < 1 || resumeFrom == null) {
+            return new AzureErrorResponse("InvalidQueryParameterValue",
+                    "Value for one of the query parameters specified in the request URI is invalid.")
+                    .toDataLakeJsonResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
+        String acl = request.headers().getHeaderString("x-ms-acl");
+        if (acl == null || acl.isBlank()) {
+            return new AzureErrorResponse("MissingRequiredHeader",
+                    "An HTTP header that's mandatory for this request is not specified.")
+                    .toDataLakeJsonResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
+        boolean force = Boolean.parseBoolean(query.getOrDefault("forceFlag", "false"));
+        Predicate<DataLakeNamespace.Path> changeable = accessGate.accessControlChangeable(request, filesystem, path);
+        DataLakeNamespace namespace = namespace(account);
+        return leaseService.exclusively(() -> {
+            if (store.get(nsKey(account, filesystem)).isEmpty()) {
+                return new AzureErrorResponse("FilesystemNotFound", "The specified filesystem does not exist.")
+                        .toDataLakeJsonResponse(Response.Status.NOT_FOUND.getStatusCode());
+            }
+            boolean root = path == null || path.isBlank() || "/".equals(path);
+            String target = root ? "" : normalizeDataLakePath(path);
+            if (target == null || resolveDataLakePath(account, filesystem, target) == null) {
+                return new AzureErrorResponse("PathNotFound", "The specified path does not exist.")
+                        .toDataLakeJsonResponse(Response.Status.NOT_FOUND.getStatusCode());
+            }
+            NavigableSet<String> paths = pathsFrom(account, filesystem, target);
+            int directories = 0;
+            int files = 0;
+            int processed = 0;
+            String next = null;
+            List<DataLakeAclChangeResponse.FailedEntry> failed = new ArrayList<>();
+            for (String name : paths.tailSet(resumeFrom, true)) {
+                if (processed == maxRecords) {
+                    next = name;
+                    break;
+                }
+                processed++;
+                DataLakePathState state = resolveDataLakePath(account, filesystem, name);
+                Optional<DataLakeNamespace.Path> entry = namespace.path(filesystem, name);
+                if (state == null || entry.isEmpty()) {
+                    continue;
+                }
+                if (!changeable.test(entry.get())) {
+                    failed.add(new DataLakeAclChangeResponse.FailedEntry(ACL_CHANGE_REFUSED, name,
+                            state.directory() ? "DIRECTORY" : "FILE"));
+                    if (force) {
+                        continue;
+                    }
+                    break;
+                }
+                changeAcl(account, filesystem, name, state, mode, acl);
+                if (state.directory()) {
+                    directories++;
+                } else {
+                    files++;
+                }
+            }
+            Response.ResponseBuilder builder = Response.ok(
+                    new DataLakeAclChangeResponse(directories, failed, failed.size(), files))
+                    .type(MediaType.APPLICATION_JSON_TYPE);
+            if (next != null) {
+                builder.header("x-ms-continuation",
+                        Base64.getEncoder().encodeToString(next.getBytes(StandardCharsets.UTF_8)));
+            }
+            return builder.build();
+        });
+    }
+
+    /** {@code maxRecords}: 2,000 when omitted or larger, as Learn's Path - Update has it; -1 when not a number. */
+    private static int aclChangeMaxRecords(String value) {
+        if (value == null || value.isBlank()) {
+            return ACL_CHANGE_MAX_RECORDS;
+        }
+        try {
+            return Math.min(Integer.parseInt(value.trim()), ACL_CHANGE_MAX_RECORDS);
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /**
+     * The path a continuation token resumes from, {@code ""} (the start) without one, {@code null} for a token this
+     * emulator did not issue. The token is opaque to clients, which send it back percent-encoded.
+     */
+    private static String aclChangeResumePoint(String token) {
+        if (token == null || token.isEmpty()) {
+            return "";
+        }
+        try {
+            return new String(Base64.getDecoder().decode(token), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /** {@code path} and every path below it, files and directories, stored or implied by a deeper path, by name. */
+    private NavigableSet<String> pathsFrom(String account, String filesystem, String path) {
+        NavigableSet<String> paths = new TreeSet<>();
+        paths.add(path);
+        String keyPrefix = path.isEmpty() ? account + "/" + filesystem + "/" : objKey(account, filesystem, path) + "/";
+        String namePrefix = path.isEmpty() ? "" : path + "/";
+        for (StoredObject object : store.scan(key -> key.startsWith(keyPrefix))) {
+            if (isDataLakeInternalStoredObject(object)) {
+                continue;
+            }
+            String name = object.metadata().getOrDefault("Name", object.key());
+            if (!name.startsWith(namePrefix)) {
+                continue;
+            }
+            paths.add(name);
+            for (int slash = name.indexOf('/', namePrefix.length()); slash > 0; slash = name.indexOf('/', slash + 1)) {
+                paths.add(name.substring(0, slash));
+            }
+        }
+        return paths;
+    }
+
+    /** Applies a Set Access Control Recursive change to one path, an implied directory becoming a stored one. */
+    private void changeAcl(String account, String filesystem, String path, DataLakePathState state, String mode,
+                           String acl) {
+        boolean root = path.isEmpty();
+        StoredObject current = root ? state.object()
+                : materializeIfImplicitDirectory(account, filesystem, path, state);
+        Map<String, String> metadata = new HashMap<>(current.metadata());
+        ensureDataLakeDefaults(metadata, state.directory());
+        String changed = DataLakeAcl.changed(metadata.getOrDefault(DATALAKE_ACL_KEY,
+                state.directory() ? DATALAKE_DEFAULT_DIRECTORY_ACL : DATALAKE_DEFAULT_FILE_ACL), acl, mode,
+                state.directory());
+        metadata.put(DATALAKE_ACL_KEY, changed);
+        metadata.put(DATALAKE_PERMISSIONS_KEY, aclPermissions(changed, state.directory()));
+        String storageKey = root ? nsKey(account, filesystem) : objKey(account, filesystem, path);
+        store.put(storageKey, new StoredObject(current.key(), current.data(), metadata, Instant.now(), etags.next()));
+    }
+
+    /** The permissions string an ACL gives a path, with the {@code +} that marks an extended ACL. */
+    private static String aclPermissions(String acl, boolean directory) {
+        String derived = permissionsFromAcl(acl, directory);
+        return isExtendedAcl(acl) && !derived.endsWith("+") ? derived + "+" : derived;
     }
 
     private Response checkDataLakeAccess(AzureRequest request, String filesystem, String path) {

@@ -119,6 +119,16 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   `?resource=filesystem`. Root `getAccessControl` is supported so Hadoop can auto-detect HNS and
   resolve `getFileStatus("/")` without forcing `fs.azure.account.hns.enabled=true`. Deleting a
   filesystem removes what Delete Container removes, blob snapshots included.
+- **ADLS Set Access Control Recursive** - Path Update `action=setAccessControlRecursive` applies `x-ms-acl` to a
+  directory and every path below it (a file alone), the directory first, then by name: mode `set` replaces the
+  entries of each scope the ACL names (access or default), `modify` replaces or adds entries, `remove` takes out the
+  entries it names (`[default:]type[:id]`); a file keeps no default entries. At most `maxRecords` paths per call
+  (2,000 when omitted or larger), resumed from the opaque `x-ms-continuation` token the previous call returned. The
+  `200` body is `{"directoriesSuccessful", "failedEntries", "failureCount", "filesSuccessful"}`; a path the caller
+  may not change (see below) is listed in `failedEntries` with its name, `FILE` or `DIRECTORY` and "This request is
+  not authorized to perform this operation using this permission.", and without `forceFlag=true` the call stops
+  there with no continuation token. A missing or unknown `mode`, a `maxRecords` below 1 or a token this emulator
+  did not issue is `400 InvalidQueryParameterValue`; a missing `x-ms-acl`, `400 MissingRequiredHeader`.
 - **ADLS rename source** - the `x-ms-rename-source` header (`/{filesystem}/{path}`, with an optional query)
   must percent-decode and name a filesystem and a path, else the rename is `400 InvalidSourceUri`.
 - **ADLS Path - List** - supports Java DataLake SDK `listPaths` and Hadoop `listStatus`, including
@@ -530,7 +540,7 @@ and blob scope). A user delegation SAS follows the same rule, and a source whose
 and `?timeout=30` got that `403`, and a user delegation SAS on the source renamed). A rename authorized by Shared Key or Bearer takes a bare source. Data Lake Set Access Control with a service or user delegation SAS of version 2020-02-10 or later
 needs Permissions (`p`) to set `x-ms-permissions` or `x-ms-acl`, Ownership (`o`) to set `x-ms-owner` or
 `x-ms-group`, and both to set both, as Create a service SAS's permission table describes them; Write (`w`) no
-longer does. An older SAS, which has neither letter, and an account SAS still need Write. A
+longer does. Set Access Control Recursive, which sets ACLs only, needs Permissions. An older SAS, which has neither letter, and an account SAS still need Write. A
 SAS that is short of the permission gets
 `403 AuthorizationPermissionMismatch`. A SAS that starts in the future or has expired gets `403 AuthenticationFailed`. Delete Blob Version (`x`), Permanent
 Delete (`y`) and immutability policies (`i`) are not modeled, so those letters are never needed.
@@ -613,6 +623,7 @@ entries. An operation needs, as that page's "Common scenarios" table gives it:
 | `checkAccess` | the permissions of its `fsAction` on the path, as Learn's Path Get Properties page describes it |
 | Read a copy's source (Copy Blob, the From URL operations) | `R--` on it, as reading a file |
 | Set Access Control | being the path's owner, and a member of a new owning group; never a new owner |
+| Set Access Control Recursive | nothing on the path; each path it changes, being its owner ("To set ACLs recursively, this includes all child items", Learn's "Set ACLs recursively" prerequisites) |
 
 and `--X` on every directory above the path, the filesystem's root included. A role that allows `blobs/read` stands
 for the `R` the ACLs ask, as Learn's combined table has the Storage Blob Data Reader append with `-W-` on the file. On
@@ -621,7 +632,15 @@ the child. A user delegation SAS that names an object id in `suoid` is checked a
 principal and its groups in the account's tenant, once the SAS itself allows the operation: "Azure Storage performs a
 POSIX ACL check against the object ID before it authorizes the operation. If this ACL check doesn't succeed, the
 operation fails" (Learn's "Create a user delegation SAS"). No role stands for an ACL permission there, and an
-operation the ACLs do not cover is left to the SAS's permissions.
+operation the ACLs do not cover is left to the SAS's permissions. For Set Access Control Recursive, that object id
+must own each path it changes, whatever Ownership and Permissions the SAS grants, as the Java SDK's recorded live
+tests show; a principal whose roles allow `blobs/modifyPermissions/action` changes every path.
+
+A user delegation SAS that names an object id in `saoid` is not checked against the ACLs ("No additional permission
+check on POSIX ACLs is performed"), but Set Access Control with it keeps to the limits that page sets: a new owner
+(`x-ms-owner`) must be that object id, a new owning group (`x-ms-group`) one it is a member of in the account's
+tenant, and new permissions or a new ACL need it to own the path or the SAS to grant Ownership (`o`) besides
+Permissions (`p`); Set Access Control Recursive changes, without both letters, only the paths it owns.
 
 A refusal is `403 AuthorizationPermissionMismatch`, "This request is not authorized to perform this operation using
 this permission.": the code Learn's 403 troubleshooting guide gives for an insufficient RBAC role, with the message

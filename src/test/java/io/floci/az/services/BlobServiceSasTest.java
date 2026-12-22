@@ -185,6 +185,27 @@ class BlobServiceSasTest {
     }
 
     @Test
+    void dataLakeSetAccessControlRecursiveTakesThePermissionsSasPermission() throws Exception {
+        given().header("Host", DFS).queryParam("resource", "directory").put("/service-sas/acl-tree").then()
+                .statusCode(201);
+        given().header("Host", DFS).queryParam("resource", "file").put("/service-sas/acl-tree/leaf").then()
+                .statusCode(201);
+
+        // Set Access Control Recursive sets ACLs only: Permissions, not Write, from version 2020-02-10.
+        recursiveAccessControl(sas("w", "c", null, "2020-02-10")).statusCode(403)
+                .header("x-ms-error-code", "AuthorizationPermissionMismatch");
+        recursiveAccessControl(sas("p", "c", null, "2020-02-10")).statusCode(200)
+                .body("directoriesSuccessful", equalTo(1)).body("filesSuccessful", equalTo(1));
+        recursiveAccessControl(sas("w", "c", null, "2019-12-12")).statusCode(200);
+    }
+
+    private static ValidatableResponse recursiveAccessControl(Map<String, String> sas) {
+        return given().header("Host", DFS).queryParams(sas).queryParam("action", "setAccessControlRecursive")
+                .queryParam("mode", "set").header("x-ms-acl", "user::rwx,group::r-x,other::---")
+                .patch("/service-sas/acl-tree").then();
+    }
+
+    @Test
     void dataLakeSetAccessControlKeepsWriteForSasVersionsWithoutPermissionsAndOwnership() throws Exception {
         given().header("Host", DFS).queryParam("resource", "file").put("/service-sas/old-acl").then().statusCode(201);
         // Permissions and Ownership exist from version 2020-02-10; an older SAS has only Write to offer.

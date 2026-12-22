@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -19,6 +20,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 
 /**
  * POSIX ACLs on a hierarchical namespace account under {@code parity-overrides.strict-data-roles}: a request the
@@ -404,6 +406,120 @@ class StorageDataLakeAclsTest {
         sas("aclsuoid", agentSas).get("/fs?resource=filesystem&directory=dir").then().statusCode(403);
     }
 
+    @Test
+    void aRecursiveAclChangeByTheOwnerWithoutARoleChangesOnlyThePathsItOwns() {
+        seed("aclrecursive");
+        assign(container("aclrecursive", "fs"), BLOB_CONTRIBUTOR, caller);
+        acl("aclrecursive", "", String.format(TRAVERSE, caller));
+        acl("aclrecursive", "dir", named("-wx"));
+        caller("aclrecursive").put("/fs/dir/mine?resource=directory").then().statusCode(201);
+        caller("aclrecursive").put("/fs/dir/mine/a.txt?resource=file").then().statusCode(201);
+        admin("aclrecursive").put("/fs/dir/mine/0.txt?resource=file").then().statusCode(201);
+        String applied = "user::rwx,group::r--,other::---,mask::rwx";
+
+        // Without forceFlag the change stops at the first path it may not change, with no continuation token.
+        caller("aclrecursive").header("x-ms-acl", applied)
+                .patch("/fs/dir/mine?action=setAccessControlRecursive&mode=set&forceFlag=false")
+                .then().statusCode(200).header("x-ms-continuation", nullValue())
+                .body("directoriesSuccessful", equalTo(1)).body("filesSuccessful", equalTo(0))
+                .body("failureCount", equalTo(1)).body("failedEntries[0].name", equalTo("dir/mine/0.txt"))
+                .body("failedEntries[0].type", equalTo("FILE"))
+                .body("failedEntries[0].errorMessage",
+                        equalTo("This request is not authorized to perform this operation using this permission."));
+        admin("aclrecursive").head("/fs/dir/mine/a.txt?action=getAccessControl").then()
+                .header("x-ms-acl", "user::rw-,group::r--,other::---");
+
+        caller("aclrecursive").header("x-ms-acl", applied)
+                .patch("/fs/dir/mine?action=setAccessControlRecursive&mode=set&forceFlag=true")
+                .then().statusCode(200)
+                .body("directoriesSuccessful", equalTo(1)).body("filesSuccessful", equalTo(1))
+                .body("failureCount", equalTo(1)).body("failedEntries.name", equalTo(List.of("dir/mine/0.txt")));
+        admin("aclrecursive").head("/fs/dir/mine/a.txt?action=getAccessControl").then().header("x-ms-acl", applied);
+        admin("aclrecursive").head("/fs/dir/mine/0.txt?action=getAccessControl").then()
+                .header("x-ms-acl", "user::rw-,group::r--,other::---");
+
+        // Storage Blob Data Owner holds modifyPermissions: every path changes.
+        assign(container("aclrecursive", "fs"), BLOB_OWNER, caller);
+        caller("aclrecursive").header("x-ms-acl", applied)
+                .patch("/fs/dir/mine?action=setAccessControlRecursive&mode=set")
+                .then().statusCode(200).body("filesSuccessful", equalTo(2)).body("failureCount", equalTo(0));
+    }
+
+    @Test
+    void aRecursiveAclChangeWithAnUnauthorizedObjectIdSkipsThePathsItDoesNotOwn() {
+        seed("aclrecursivesuoid");
+        String agent = UUID.randomUUID().toString();
+        admin("aclrecursivesuoid").put("/fs/dir/other.txt?resource=file").then().statusCode(201);
+        acl("aclrecursivesuoid", "", "user::--x,group::--x,other::--x");
+        for (String path : new String[] {"dir", "dir/file.txt"}) {
+            admin("aclrecursivesuoid").header("x-ms-owner", agent).header("x-ms-permissions", "0777")
+                    .patch("/fs/" + path + "?action=setAccessControl").then().statusCode(200);
+        }
+        // As the Java SDK's recorded setACLRecursiveContinueOnFailure: Ownership and Permissions in the SAS do not
+        // stand for owning the path.
+        Map<String, String> agentSas =
+                delegationSas("aclrecursivesuoid", "racwdlmeop", agent, delegationKey("aclrecursivesuoid"));
+        sas("aclrecursivesuoid", agentSas).header("x-ms-acl", "user::rwx,group::r--,other::---,mask::rwx")
+                .patch("/fs/dir?action=setAccessControlRecursive&mode=set&forceFlag=true")
+                .then().statusCode(200)
+                .body("directoriesSuccessful", equalTo(1)).body("filesSuccessful", equalTo(1))
+                .body("failureCount", equalTo(1)).body("failedEntries.name", equalTo(List.of("dir/other.txt")));
+    }
+
+    @Test
+    void anAuthorizedObjectIdSetsOnlyItselfAsOwnerItsGroupsAndThePermissionsOfWhatItOwns() {
+        seed("aclsaoid");
+        String mine = group("lake-saoid-mine", caller);
+        String theirs = group("lake-saoid-theirs", null);
+        String key = delegationKey("aclsaoid");
+        Map<String, String> permissions = delegationSas("aclsaoid", "rwp", caller, null, key);
+        Map<String, String> ownership = delegationSas("aclsaoid", "rwop", caller, null, key);
+
+        // Permissions or an ACL on a path the object id does not own need Ownership too.
+        sas("aclsaoid", permissions).header("x-ms-permissions", "0750")
+                .patch("/fs/dir/file.txt?action=setAccessControl").then().statusCode(403)
+                .header("x-ms-error-code", MISMATCH);
+        sas("aclsaoid", ownership).header("x-ms-permissions", "0750")
+                .patch("/fs/dir/file.txt?action=setAccessControl").then().statusCode(200);
+
+        // A new owner must be the object id itself; a new group, one it is a member of.
+        sas("aclsaoid", ownership).header("x-ms-owner", admin)
+                .patch("/fs/dir/file.txt?action=setAccessControl").then().statusCode(403)
+                .header("x-ms-error-code", MISMATCH);
+        sas("aclsaoid", ownership).header("x-ms-group", theirs)
+                .patch("/fs/dir/file.txt?action=setAccessControl").then().statusCode(403)
+                .header("x-ms-error-code", MISMATCH);
+        sas("aclsaoid", ownership).header("x-ms-owner", caller).header("x-ms-group", mine)
+                .patch("/fs/dir/file.txt?action=setAccessControl").then().statusCode(200);
+
+        // Once it owns the path, Permissions alone will do.
+        sas("aclsaoid", permissions).header("x-ms-acl", "user::rwx,group::r--,other::---")
+                .patch("/fs/dir/file.txt?action=setAccessControl").then().statusCode(200);
+        admin("aclsaoid").head("/fs/dir/file.txt?action=getAccessControl").then().statusCode(200)
+                .header("x-ms-owner", caller).header("x-ms-group", mine)
+                .header("x-ms-acl", "user::rwx,group::r--,other::---");
+    }
+
+    @Test
+    void aRecursiveAclChangeWithAnAuthorizedObjectIdNeedsOwnershipForWhatItDoesNotOwn() {
+        seed("aclsaoidrecursive");
+        String key = delegationKey("aclsaoidrecursive");
+        admin("aclsaoidrecursive").header("x-ms-owner", caller).patch("/fs/dir?action=setAccessControl")
+                .then().statusCode(200);
+        String applied = "user::rwx,group::r--,other::---,mask::rwx";
+
+        sas("aclsaoidrecursive", delegationSas("aclsaoidrecursive", "rwp", caller, null, key))
+                .header("x-ms-acl", applied)
+                .patch("/fs/dir?action=setAccessControlRecursive&mode=set&forceFlag=true")
+                .then().statusCode(200).body("directoriesSuccessful", equalTo(1))
+                .body("failedEntries.name", equalTo(List.of("dir/file.txt")));
+        sas("aclsaoidrecursive", delegationSas("aclsaoidrecursive", "rwop", caller, null, key))
+                .header("x-ms-acl", applied)
+                .patch("/fs/dir?action=setAccessControlRecursive&mode=set&forceFlag=true")
+                .then().statusCode(200).body("directoriesSuccessful", equalTo(1))
+                .body("filesSuccessful", equalTo(1)).body("failureCount", equalTo(0));
+    }
+
     /** The value of a user delegation key the admin gets for {@code account}. */
     private String delegationKey(String account) {
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC).withNano(0);
@@ -419,20 +535,32 @@ class StorageDataLakeAclsTest {
      * its {@code suoid} when not null, signed with {@code key}.
      */
     private static Map<String, String> delegationSas(String account, String permissions, String agent, String key) {
+        return delegationSas(account, permissions, null, agent, key);
+    }
+
+    /**
+     * A user delegation SAS (2020-12-06 layout) on filesystem {@code fs} of {@code account}, with {@code saoid} and
+     * {@code suoid} when not null, signed with {@code key}.
+     */
+    private static Map<String, String> delegationSas(String account, String permissions, String saoid, String suoid,
+                                                     String key) {
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC).withNano(0);
         String st = now.minusMinutes(5).toString();
         String se = now.plusHours(1).toString();
         String version = "2020-12-06";
         String skoid = "00000000-0000-0000-0000-000000000000";
-        String suoid = agent == null ? "" : agent;
         String stringToSign = String.join("\n", permissions, st, se, "/blob/" + account + "/fs", skoid, skoid, st,
-                se, "b", version, "", suoid, "", "", "", version, "c", "", "", "", "", "", "", "");
+                se, "b", version, saoid == null ? "" : saoid, suoid == null ? "" : suoid, "", "", "", version, "c",
+                "", "", "", "", "", "", "");
         Map<String, String> query = new HashMap<>(Map.ofEntries(Map.entry("sv", version),
                 Map.entry("st", st), Map.entry("se", se), Map.entry("skoid", skoid), Map.entry("sktid", skoid),
                 Map.entry("skt", st), Map.entry("ske", se), Map.entry("sks", "b"), Map.entry("skv", version),
                 Map.entry("sr", "c"), Map.entry("sp", permissions), Map.entry("sig", hmac(key, stringToSign))));
-        if (agent != null) {
-            query.put("suoid", agent);
+        if (saoid != null) {
+            query.put("saoid", saoid);
+        }
+        if (suoid != null) {
+            query.put("suoid", suoid);
         }
         return query;
     }

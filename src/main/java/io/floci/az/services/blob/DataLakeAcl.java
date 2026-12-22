@@ -1,6 +1,7 @@
 package io.floci.az.services.blob;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -136,6 +137,93 @@ final class DataLakeAcl {
             }
         }
         return String.join(",", out);
+    }
+
+    /**
+     * The ACL {@code current} becomes under Set Access Control Recursive's {@code mode} (Learn's Path - Update,
+     * {@code x-ms-acl}): {@code set} replaces the entries of each scope {@code requested} names, access or default;
+     * {@code modify} replaces the entries of the same scope, type and id and adds the others; {@code remove} takes out
+     * the entries it names ({@code [default:]type[:id]}, without permissions). A file has no default ACL, so default
+     * entries leave it as it is.
+     */
+    static String changed(String current, String requested, String mode, boolean directory) {
+        List<String> access = new ArrayList<>();
+        List<String> defaults = new ArrayList<>();
+        for (String entry : split(current)) {
+            (entry.startsWith(DEFAULT_SCOPE) ? defaults : access).add(entry);
+        }
+        List<String> asked = new ArrayList<>();
+        for (String entry : split(requested)) {
+            if (directory || !entry.startsWith(DEFAULT_SCOPE)) {
+                asked.add(entry);
+            }
+        }
+        switch (mode) {
+            case "set" -> {
+                replaceScope(access, asked.stream().filter(entry -> !entry.startsWith(DEFAULT_SCOPE)).toList());
+                replaceScope(defaults, asked.stream().filter(entry -> entry.startsWith(DEFAULT_SCOPE)).toList());
+            }
+            case "modify" -> {
+                for (String entry : asked) {
+                    List<String> scope = entry.startsWith(DEFAULT_SCOPE) ? defaults : access;
+                    int index = indexOf(scope, key(entry));
+                    if (index < 0) {
+                        scope.add(entry);
+                    } else {
+                        scope.set(index, entry);
+                    }
+                }
+            }
+            default -> {
+                Set<String> removed = new HashSet<>();
+                for (String entry : asked) {
+                    removed.add(key(entry));
+                }
+                access.removeIf(entry -> removed.contains(key(entry)));
+                defaults.removeIf(entry -> removed.contains(key(entry)));
+            }
+        }
+        List<String> out = new ArrayList<>(access);
+        out.addAll(defaults);
+        return String.join(",", out);
+    }
+
+    private static void replaceScope(List<String> scope, List<String> replacement) {
+        if (!replacement.isEmpty()) {
+            scope.clear();
+            scope.addAll(replacement);
+        }
+    }
+
+    private static int indexOf(List<String> scope, String key) {
+        for (int index = 0; index < scope.size(); index++) {
+            if (key(scope.get(index)).equals(key)) {
+                return index;
+            }
+        }
+        return -1;
+    }
+
+    /** What names an entry apart from its permissions: its scope, type and id ({@code default:user:alice}). */
+    private static String key(String entry) {
+        boolean defaultScope = entry.startsWith(DEFAULT_SCOPE);
+        String[] parts = (defaultScope ? entry.substring(DEFAULT_SCOPE.length()) : entry).split(":", -1);
+        String id = parts.length > 1 ? parts[1] : "";
+        return ((defaultScope ? DEFAULT_SCOPE : "") + parts[0] + ":" + id).toLowerCase(Locale.ROOT);
+    }
+
+    private static List<String> split(String acl) {
+        List<String> entries = new ArrayList<>();
+        if (acl == null) {
+            return entries;
+        }
+        for (String raw : acl.split(",")) {
+            String entry = raw.trim();
+            if (!entry.isEmpty()) {
+                entries.add(entry);
+            }
+        }
+        return entries;
     }
 
     private int access(String type, String id) {

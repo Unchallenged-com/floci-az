@@ -31,7 +31,8 @@ import static io.floci.az.services.blob.DataLakeAcl.WRITE;
  * owner. A write on a parent whose sticky bit is set (Learn's "The sticky bit in Data Lake Storage") also needs the
  * caller to own the parent or the child, for a delete or a rename. Check Access ({@code action=checkAccess}) asks
  * whether the ACL grants the permissions of its {@code fsAction} on the path, with execute above it, as Learn's Path
- * Get Properties page describes the parameter.
+ * Get Properties page describes the parameter. Set Access Control Recursive takes execute above the path; which paths
+ * it changes is decided path by path ({@link BlobAccessGate#accessControlChangeable}).
  */
 final class DataLakeAclChecks {
 
@@ -49,7 +50,7 @@ final class DataLakeAclChecks {
 
     /**
      * Whether the ACLs grant {@code request} to {@code caller}; false for an operation no ACL grants (a filesystem
-     * operation, a tag, a lease, a copy, a recursive ACL change).
+     * operation, a tag, a lease, a copy).
      *
      * @param path the path in the filesystem, or {@code null} for the filesystem itself or its root
      */
@@ -113,6 +114,7 @@ final class DataLakeAclChecks {
                 case "append", "flush" -> Optional.of(append(path));
                 case "setProperties" -> Optional.of(write(path));
                 case "setAccessControl" -> Optional.of(owns(request, path));
+                case "setAccessControlRecursive" -> Optional.of(traverse(path));
                 default -> Optional.empty();
             };
             default -> Optional.empty();
@@ -143,6 +145,39 @@ final class DataLakeAclChecks {
             case "metadata", "properties" -> Optional.of(write(path));
             default -> Optional.empty();
         };
+    }
+
+    /**
+     * Whether Set Access Control by {@code agent}, the {@code saoid} of a user delegation SAS, oversteps what that
+     * object id may change (Learn's "Create a user delegation SAS"): a new owner other than itself, a new owning group
+     * it is not a member of, or new permissions or a new ACL on a path it does not own when the SAS does not grant
+     * Ownership with Permissions.
+     *
+     * @param ownership whether the SAS grants Ownership ({@code o}) and Permissions ({@code p})
+     */
+    static boolean overstepsAuthorizedObjectId(DataLakeNamespace namespace, AzureRequest request, String filesystem,
+                                               String path, Caller agent, boolean ownership) {
+        String newOwner = request.headers().getHeaderString("x-ms-owner");
+        if (newOwner != null && !newOwner.isBlank() && !newOwner.trim().equalsIgnoreCase(agent.objectId())) {
+            return true;
+        }
+        String newGroup = request.headers().getHeaderString("x-ms-group");
+        if (newGroup != null && !newGroup.isBlank()
+                && !agent.groups().contains(newGroup.trim().toLowerCase(Locale.ROOT))) {
+            return true;
+        }
+        boolean permissions = request.headers().getHeaderString("x-ms-permissions") != null
+                || request.headers().getHeaderString("x-ms-acl") != null;
+        if (!permissions || ownership) {
+            return false;
+        }
+        return new DataLakeAclChecks(namespace, filesystem, agent).notOwned(normalize(path));
+    }
+
+    /** Whether {@code path} exists and the caller does not own it; a missing path is the handler's 404. */
+    private boolean notOwned(String path) {
+        Optional<DataLakeNamespace.Path> target = namespace.path(filesystem, path);
+        return target.isPresent() && !owner(target);
     }
 
     /** The permissions of Check Access's {@code fsAction} ({@code r-x}); none for a value the handler refuses. */
