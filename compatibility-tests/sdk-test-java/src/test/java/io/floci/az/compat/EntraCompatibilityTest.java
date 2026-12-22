@@ -114,6 +114,27 @@ class EntraCompatibilityTest {
     }
 
     @Test
+    @DisplayName("ClientSecretCredential: the token is for the .default resource, whatever OIDC scopes MSAL adds")
+    void clientSecretCredentialTokenIsForTheDefaultScopesResource() throws Exception {
+        // MSAL4J sends openid, profile and offline_access with the resource scope, in hash-set order:
+        // for these resources the OIDC scopes come first.
+        for (String resource : List.of("https://appconfig.azure.com", "https://vault.azure.net")) {
+            TokenCredential credential = new ClientSecretCredentialBuilder()
+                    .tenantId(TENANT)
+                    .clientId(CLIENT_ID)
+                    .clientSecret(CLIENT_SECRET)
+                    .authorityHost(httpsBase())
+                    .disableInstanceDiscovery()
+                    .addPolicy(new EmulatorConfig.ForceHttpPolicy())
+                    .build();
+
+            AccessToken token = acquire(credential, resource + "/.default");
+
+            assertEquals(resource, verifiedClaims(token.getToken()).get("aud").asText());
+        }
+    }
+
+    @Test
     void usernamePasswordCredentialAcquiresADelegatedToken() throws Exception {
         TokenCredential credential = new UsernamePasswordCredentialBuilder()
                 .tenantId(TENANT)

@@ -345,7 +345,7 @@ Suite container (`SUITE_ENV_*` ↔ `extra_env`):
 | `sdk-test-java-published` | everything `sdk-test-java` sets (`SUITE_ENV_JAVA`) | ✓ |
 | `sdk-test-java-published` | `-e MAVEN_ARGS=-Dtest=<the Service Bus and Event Hubs classes>` (`SUITE_ENV_JAVA_PUBLISHED`) | ✓ |
 | `sdk-test-java-strict-app-config` | `-e MAVEN_ARGS=-Dtest=AppConfigStrictCompatibilityTest` (`SUITE_ENV_JAVA_STRICT_APP_CONFIG`) | ✓ |
-| `sdk-test-java-strict-data-roles` | `-e MAVEN_ARGS=-Dtest=AppConfigDataRolesCompatibilityTest,KeyVaultDataRolesCompatibilityTest` (`SUITE_ENV_JAVA_STRICT_DATA_ROLES`) | ✓ |
+| `sdk-test-java-strict-data-roles` | `-e MAVEN_ARGS=-Dtest=AppConfigDataRolesCompatibilityTest,CosmosDataRolesCompatibilityTest,KeyVaultDataRolesCompatibilityTest` (`SUITE_ENV_JAVA_STRICT_DATA_ROLES`) | ✓ |
 | `sdk-test-dotnet` | `-e SERVICEBUS_HOST=floci-az-servicebus-default` | ✓ |
 | `sdk-test-dotnet` | `-e SERVICEBUS_AMQP_PORT=5672` | ✓ |
 | `sdk-test-python` | `-e AZURE_POD_IDENTITY_AUTHORITY_HOST=http://floci-az:4577` | ✓ |
@@ -377,7 +377,7 @@ Emulator container (6th `COMPAT_SESSION` argument ↔ `emulator_env`):
 | `sdk-test-python` | `-e FLOCI_AZ_SERVICES_IOTHUB_MQTT_ENABLED=true` (`IOTHUB_MQTT_EMULATOR_ENV`, in `PYTHON_EMULATOR_ENV`) | ✓ |
 | `sdk-test-python-strict` | `-e FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_ACCESS=true` (`PYTHON_STRICT_EMULATOR_ENV`) | ✓ |
 | `sdk-test-python-strict-app-config`, `sdk-test-java-strict-app-config` | `-e FLOCI_AZ_PARITY_OVERRIDES_STRICT_APP_CONFIG_KEYS=true` (`APP_CONFIG_STRICT_EMULATOR_ENV`) | ✓ |
-| `sdk-test-java-strict-data-roles` | the same, plus `-e FLOCI_AZ_PARITY_OVERRIDES_STRICT_TOKENS=true` and `-e FLOCI_AZ_PARITY_OVERRIDES_STRICT_DATA_ROLES=true` (`DATA_ROLES_EMULATOR_ENV`) | ✓ |
+| `sdk-test-java-strict-data-roles` | the same, plus `-e FLOCI_AZ_PARITY_OVERRIDES_STRICT_COSMOS_KEYS=true`, `-e FLOCI_AZ_PARITY_OVERRIDES_STRICT_TOKENS=true` and `-e FLOCI_AZ_PARITY_OVERRIDES_STRICT_DATA_ROLES=true` (`DATA_ROLES_EMULATOR_ENV`) | ✓ |
 | `sdk-test-node` | `-e FLOCI_AZ_SERVICES_SERVICE_BUS_MOCKED=false` (`SERVICEBUS_EMULATOR_ENV`) | ✓ |
 | `compat-azd` | `-e FLOCI_AZ_TLS_PUBLIC_HOSTS=true` (`AZD_EMULATOR_ENV`) | ✓ |
 | `compat-azd` | `-e FLOCI_AZ_PARITY_OVERRIDES_RESOURCE_GROUP_DELETE=true` (`AZD_EMULATOR_ENV`) | ✓ |
@@ -399,9 +399,10 @@ that needs strict storage access with `@pytest.mark.strict_storage_access`.
 need `parity-overrides.strict-app-config-keys` (the Python tests marked `strict_app_config_keys`,
 `AppConfigStrictCompatibilityTest`), against an emulator of their own with that switch on. They skip everywhere
 else. `sdk-test-java-strict-data-roles` (`make test-java-strict-data-roles-compat`) runs
-`AppConfigDataRolesCompatibilityTest` and `KeyVaultDataRolesCompatibilityTest` against another emulator, with
-`parity-overrides.strict-tokens` and `strict-data-roles` on as well (Key Vault checks data roles only on top of strict
-tokens): there, the Entra requests of `AppConfigStrictCompatibilityTest` would be refused for want of a data role.
+`AppConfigDataRolesCompatibilityTest`, `CosmosDataRolesCompatibilityTest` and `KeyVaultDataRolesCompatibilityTest`
+against another emulator, with `parity-overrides.strict-cosmos-keys`, `strict-tokens` and `strict-data-roles` on as
+well (Cosmos DB checks data roles only on top of strict keys, Key Vault on top of strict tokens): there, the Entra
+requests of `AppConfigStrictCompatibilityTest` would be refused for want of a data role.
 
 The container name follows the pattern `floci-az-<service>-<namespace>` (e.g. `floci-az-servicebus-default`). If a new sidecar-based service is added, its container name and port must be added to both places.
 
