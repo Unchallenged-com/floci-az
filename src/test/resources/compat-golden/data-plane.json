@@ -26,8 +26,14 @@
     "status" : 201
   },
   "key vault challenge without a token" : {
-    "body" : null,
+    "body" : {
+      "error" : {
+        "code" : "Unauthorized",
+        "message" : "AKV10000: Request is missing a Bearer, PoP, or MTLS_POP token."
+      }
+    },
     "headers" : {
+      "Content-Type" : "application/json",
       "WWW-Authenticate" : "Bearer authorization=\"https://login.microsoftonline.com/00000000-0000-0000-0000-000000000002\", resource=\"https://vault.azure.net\""
     },
     "request" : "GET /devstoreaccount1-keyvault/secrets?api-version=7.4",
