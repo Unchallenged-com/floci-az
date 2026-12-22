@@ -17,7 +17,8 @@ import java.util.Optional;
  * <p>Not covered, and so not checked by role: the Data Lake endpoint, whose operations that table does not list;
  * and the preflight {@code OPTIONS}, which is anonymous. A Put Blob, a Copy Blob or a Put Blob from URL takes
  * {@code blobs/write} or {@code blobs/add/action}: Learn's "add" for a new blob and "write" to replace one cannot be
- * told apart before the operation runs. The source of a copy is checked apart ({@link #copySource}).
+ * told apart before the operation runs. A write that sets tags takes {@code blobs/tags/write} too. The source of a
+ * copy is checked apart ({@link #copySource}).
  */
 final class BlobRoleActions {
 
@@ -26,6 +27,8 @@ final class BlobRoleActions {
     private static final Action READ = Action.data(BLOBS + "read");
     private static final Action WRITE = Action.data(BLOBS + "write");
     private static final Action ADD = Action.data(BLOBS + "add/action");
+    private static final Action TAGS_READ = Action.data(BLOBS + "tags/read");
+    private static final Action TAGS_WRITE = Action.data(BLOBS + "tags/write");
     private static final Action CONTAINER_WRITE = Action.control(CONTAINERS + "write");
     private static final Action CONTAINER_READ = Action.control(CONTAINERS + "read");
 
@@ -59,10 +62,37 @@ final class BlobRoleActions {
     /**
      * What reading a copy's source needs: "For source blob in the same storage account:
      * Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read" (Copy Blob, Copy Blob From URL; Put Blob
-     * From URL and the other From URL operations read their source the same way), at the source's container.
+     * From URL and the other From URL operations read their source the same way), at the source's container. Copying
+     * the source's tags ({@link #copiesSourceTags}) reads them too: "the request must have permission to the Get Blob
+     * Tags operation on the source blob", {@code blobs/tags/read}.
      */
-    static Optional<Operation> copySource(String container) {
-        return Optional.of(Operation.of(scope(container), READ));
+    static Optional<Operation> copySource(AzureRequest request, String container) {
+        Operation read = Operation.of(scope(container), READ);
+        return Optional.of(copiesSourceTags(request) ? read.and(TAGS_READ) : read);
+    }
+
+    /**
+     * Whether a Copy Blob From URL or a Put Blob From URL copies the source's tags:
+     * {@code x-ms-copy-source-tag-option: COPY}.
+     */
+    private static boolean copiesSourceTags(AzureRequest request) {
+        boolean fromUrl = "true".equalsIgnoreCase(request.headers().getHeaderString("x-ms-requires-sync"))
+                || request.headers().getHeaderString("x-ms-blob-type") != null;
+        return fromUrl && request.headers().getHeaderString("x-ms-copy-source") != null
+                && "COPY".equalsIgnoreCase(request.headers().getHeaderString("x-ms-copy-source-tag-option"));
+    }
+
+    /**
+     * Whether a write sets the blob's tags: {@code x-ms-tags} on Put Blob, Put Block List, Copy Blob, Copy Blob From
+     * URL or Put Blob From URL, whose REST references say "If a request specifies tags in the x-ms-tags request header,
+     * the caller must meet the authorization requirements of the Set Blob Tags operation", or a copy of the source's
+     * tags, which needs "the Set Blob Tags operation on the destination blob".
+     */
+    private static boolean setsTags(AzureRequest request, String comp) {
+        if (!comp.isEmpty() && !"blocklist".equals(comp)) {
+            return false;
+        }
+        return request.headers().getHeaderString(BlobTags.HEADER) != null || copiesSourceTags(request);
     }
 
     private static String scope(String container) {
@@ -114,6 +144,7 @@ final class BlobRoleActions {
         }
         boolean creates = comp.isEmpty() || List.of("snapshot", "appendblock", "incrementalcopy").contains(comp)
                 || ("copy".equals(comp) && request.headers().getHeaderString("x-ms-copy-action") == null);
-        return creates ? Operation.either(scope, WRITE, ADD) : Operation.of(scope, WRITE);
+        Operation write = creates ? Operation.either(scope, WRITE, ADD) : Operation.of(scope, WRITE);
+        return setsTags(request, comp) ? write.and(TAGS_WRITE) : write;
     }
 }

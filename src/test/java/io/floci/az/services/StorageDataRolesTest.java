@@ -56,6 +56,7 @@ class StorageDataRolesTest {
     private static final String TABLE_READER = "76199698-9eea-4c19-bc75-cec21354c6b6";
     private static final String TABLE_CONTRIBUTOR = "0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3";
     private static final String OWNER = "8e3af657-a8ff-443c-a75c-2fe8c4bcb635";
+    private static final String BLOB_OWNER = "b7e6dc6d-f1e8-4753-8033-0f276bb0955b";
 
     private String token;
     private String principal;
@@ -215,6 +216,67 @@ class StorageDataRolesTest {
                 .header("x-ms-copy-source-authorization", "Bearer " + token)
                 .put("/rolesurl/dst/from-url").then().statusCode(201);
         bearer().get("/rolesurl/dst/from-url").then().statusCode(200).body(equalTo("source"));
+    }
+
+    @Test
+    void aWriteThatSetsTagsAlsoNeedsTagsWrite() {
+        createAccount("rolestags");
+        assign(account("rolestags"), BLOB_CONTRIBUTOR);
+        bearer().put("/rolestags/c?restype=container").then().statusCode(201);
+        bearer().header("x-ms-blob-type", "BlockBlob").body("source").put("/rolestags/c/src").then().statusCode(201);
+        String source = "http://localhost/rolestags/c/src";
+
+        bearer().header("x-ms-blob-type", "BlockBlob").header("x-ms-tags", "k=v").body("a")
+                .put("/rolestags/c/put").then().statusCode(403).header("x-ms-error-code", MISMATCH);
+        bearer().header("x-ms-tags", "k=v").contentType("application/xml")
+                .body("<?xml version=\"1.0\" encoding=\"utf-8\"?><BlockList></BlockList>")
+                .put("/rolestags/c/list?comp=blocklist").then().statusCode(403).header("x-ms-error-code", MISMATCH);
+        bearer().header("x-ms-copy-source", source).header("x-ms-tags", "k=v")
+                .put("/rolestags/c/copy").then().statusCode(403).header("x-ms-error-code", MISMATCH);
+        bearer().header("x-ms-blob-type", "BlockBlob").header("x-ms-copy-source", source)
+                .header("x-ms-copy-source-authorization", "Bearer " + token)
+                .header("x-ms-copy-source-tag-option", "COPY")
+                .put("/rolestags/c/from-url").then().statusCode(403).header("x-ms-error-code", MISMATCH);
+        bearer().get("/rolestags/c?restype=container&comp=list").then().statusCode(200)
+                .body(not(containsString("<Name>put</Name>"))).body(not(containsString("<Name>list</Name>")))
+                .body(not(containsString("<Name>copy</Name>"))).body(not(containsString("<Name>from-url</Name>")));
+
+        assign(account("rolestags") + "/blobServices/default/containers/c", BLOB_OWNER);
+        bearer().header("x-ms-blob-type", "BlockBlob").header("x-ms-tags", "k=v").body("a")
+                .put("/rolestags/c/put").then().statusCode(201);
+        bearer().get("/rolestags/c/put?comp=tags").then().statusCode(200).body(containsString("<Key>k</Key>"));
+    }
+
+    @Test
+    void copyingTheSourceTagsNeedsTagsReadOnTheSource() {
+        createAccount("rolessrctags");
+        String owner = assign(account("rolessrctags"), BLOB_OWNER);
+        bearer().put("/rolessrctags/src?restype=container").then().statusCode(201);
+        bearer().put("/rolessrctags/dst?restype=container").then().statusCode(201);
+        bearer().header("x-ms-blob-type", "BlockBlob").header("x-ms-tags", "k=v").body("source")
+                .put("/rolessrctags/src/b").then().statusCode(201);
+        unassign(owner);
+        assign(account("rolessrctags") + "/blobServices/default/containers/dst", BLOB_OWNER);
+        String reader = assign(account("rolessrctags") + "/blobServices/default/containers/src", BLOB_READER);
+        String source = "http://localhost/rolessrctags/src/b";
+
+        bearer().header("x-ms-blob-type", "BlockBlob").header("x-ms-copy-source", source)
+                .header("x-ms-copy-source-authorization", "Bearer " + token)
+                .header("x-ms-copy-source-tag-option", "COPY")
+                .put("/rolessrctags/dst/from-url").then().statusCode(403)
+                .header("x-ms-error-code", "CannotVerifyCopySource");
+        bearer().header("x-ms-blob-type", "BlockBlob").header("x-ms-copy-source", source)
+                .header("x-ms-copy-source-authorization", "Bearer " + token)
+                .put("/rolessrctags/dst/untagged").then().statusCode(201);
+
+        unassign(reader);
+        assign(account("rolessrctags") + "/blobServices/default/containers/src", BLOB_OWNER);
+        bearer().header("x-ms-blob-type", "BlockBlob").header("x-ms-copy-source", source)
+                .header("x-ms-copy-source-authorization", "Bearer " + token)
+                .header("x-ms-copy-source-tag-option", "COPY")
+                .put("/rolessrctags/dst/from-url").then().statusCode(201);
+        bearer().get("/rolessrctags/dst/from-url?comp=tags").then().statusCode(200)
+                .body(containsString("<Key>k</Key>"));
     }
 
     @Test

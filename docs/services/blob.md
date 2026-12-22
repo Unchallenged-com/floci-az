@@ -564,6 +564,14 @@ Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read"). A refusa
 code recorded refusals of a copy source show, with `AuthorizationPermissionMismatch`'s message, and nothing is
 written. A public source and a source read with a SAS are not checked by role.
 
+A write that sets tags needs `blobs/tags/write` as well: Put Blob, Put Block List, Copy Blob, Copy Blob From URL and
+Put Blob From URL with `x-ms-tags` ("If a request specifies tags in the `x-ms-tags` request header, the caller must
+meet the authorization requirements of the Set Blob Tags operation"), and Copy Blob From URL and Put Blob From URL
+with `x-ms-copy-source-tag-option: COPY`, whose source then needs `blobs/tags/read` too ("the request must have
+permission to the Get Blob Tags operation on the source blob and the Set Blob Tags operation on the destination
+blob"). A refusal on the destination is `403 AuthorizationPermissionMismatch`, on the source
+`403 CannotVerifyCopySource`.
+
 Emulator choices and gaps, with no source to settle them:
 
 - **Data Lake**: a request to the `dfs` endpoint is not checked by role. Learn's table lists no Data Lake operation;
@@ -582,6 +590,14 @@ Emulator choices and gaps, with no source to settle them:
   `CopySourceStatusCode`, `CopySourceErrorCode` and `CopySourceErrorMessage` elements; none shows a role refusal, so
   its message is taken from `AuthorizationPermissionMismatch`, and the `CopySource` elements are left out, as in
   floci-az's other `CannotVerifyCopySource` answers.
+- **A source in another account read with an Entra token**: the From URL operations accept a Bearer token in
+  `x-ms-copy-source-authorization` for a source in any account, checked against the source account's roles. Learn
+  disagrees with itself: Copy Blob and Copy Blob From URL say "a source blob in a different storage account must be
+  authorized separately via SAS token", while the `x-ms-copy-source-authorization` header of Copy Blob From URL, Put
+  Blob From URL and Put Block From URL takes a Bearer token with no such limit, and "Copy blobs between Azure storage
+  accounts with AzCopy v10" copies between accounts with "a Microsoft Entra identity [that] has the proper role
+  assignments for both source and destination accounts". Asynchronous Copy Blob, which has no such header, reads a
+  source in another account only when it is public or carries a SAS.
 - **Set Queue Service Properties** takes `queueServices/read`, as Learn's table writes it.
 - **An account with no `Microsoft.Storage/storageAccounts` resource**, such as `devstoreaccount1`, has no scope a role
   could be assigned at: every Bearer request to it is refused.

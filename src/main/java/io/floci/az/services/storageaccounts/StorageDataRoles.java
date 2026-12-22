@@ -17,6 +17,7 @@ import org.jboss.logging.Logger;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 /**
  * {@code parity-overrides.strict-data-roles} for Blob, Queue and Table requests whose Bearer token
@@ -72,6 +73,12 @@ public class StorageDataRoles {
         /** An operation that needs any one of {@code actions}. */
         public static Operation either(String scope, Action... actions) {
             return new Operation(scope, Arrays.stream(actions).map(List::of).toList());
+        }
+
+        /** This operation needing {@code action} too, whichever of its choices is taken. */
+        public Operation and(Action action) {
+            return new Operation(scope, anyOf.stream()
+                    .map(actions -> Stream.concat(actions.stream(), Stream.of(action)).toList()).toList());
         }
     }
 

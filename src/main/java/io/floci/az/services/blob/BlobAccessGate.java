@@ -380,7 +380,7 @@ public class BlobAccessGate {
      * accepted, may read a copy's source blob ({@link BlobRoleActions#copySource}).
      */
     public boolean copySourceReadable(AzureRequest request, String authorization, String account, String container) {
-        return dataRoles.refusal(request, authorization, account, BlobRoleActions.copySource(container)).isEmpty();
+        return dataRoles.refusal(request, authorization, account, BlobRoleActions.copySource(request, container)).isEmpty();
     }
 
     /**
