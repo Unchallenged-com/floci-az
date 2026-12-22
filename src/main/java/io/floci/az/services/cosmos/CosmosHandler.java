@@ -148,7 +148,9 @@ public class CosmosHandler implements AzureServiceHandler, Resettable {
     }
 
     @Override
-    public Response handle(AzureRequest req) {
+    public Response handle(AzureRequest request) {
+        // Account names are case-insensitive: the databases of /Account-cosmos and /account-cosmos are one account's.
+        AzureRequest req = request.withAccountNameLowercase();
         String path = req.resourcePath();
         LOG.debugf("Cosmos %s /%s", req.method(), path);
 

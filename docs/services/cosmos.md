@@ -66,6 +66,9 @@ http://localhost:4577/{accountName}-cosmos
 Default account: `devstoreaccount1`  
 Default endpoint: `http://localhost:4577/devstoreaccount1-cosmos`
 
+Account names are case-insensitive, as Azure's resource names are: `/MyAccount-cosmos` and `/myaccount-cosmos` serve
+the same databases, as do the host names an account is reached by.
+
 ## Management plane (Microsoft.DocumentDB)
 
 `az cosmosdb`, the azurerm resources `azurerm_cosmosdb_account`, `azurerm_cosmosdb_sql_database` and
