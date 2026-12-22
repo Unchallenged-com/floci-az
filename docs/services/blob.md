@@ -207,6 +207,16 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
   `.../blobServices/default` keeps the `properties` of its last `PUT` (versioning, delete retention, CORS and
   the rest), which replace the ones set before; until one is set its `GET` answers empty `properties`. Both go
   with the account when it is deleted. The rules are stored, not run: no blob is tiered or deleted by a policy
+- **Blob service properties**: Set and Get Blob Service Properties and ARM's `.../blobServices/default` are one
+  setting per account, as on Azure. Set keeps every root element of its body (`Logging`, `HourMetrics`,
+  `MinuteMetrics`, `Cors`, `DefaultServiceVersion`, `DeleteRetentionPolicy`, `StaticWebsite`) and leaves the
+  ones it omits as they were; a `Cors` with no `CorsRule` deletes the rules. `cors`, `defaultServiceVersion`,
+  `deleteRetentionPolicy` and `staticWebsite` set on either plane are read on the other; an ARM `PUT` replaces
+  them and keeps the analytics settings, which ARM has no property for. Get answers Azure's defaults for what was
+  never set (analytics, soft delete and static website off, no CORS rule) and `DefaultServiceVersion` only once
+  set. A body that is not well-formed is `400 InvalidXmlDocument`, a `Days`, `MaxAgeInSeconds` or `Enabled`
+  of the wrong type `400 InvalidXmlNodeValue`, and neither changes anything. The settings are stored, not
+  applied: nothing is logged, no CORS rule answers a preflight, and no deleted blob is retained
 - **Not-found semantics**: missing blob/container returns the Azure `404 BlobNotFound` /
   `ContainerNotFound` XML error shape
 

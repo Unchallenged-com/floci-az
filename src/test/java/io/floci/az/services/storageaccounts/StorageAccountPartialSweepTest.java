@@ -7,6 +7,7 @@ import io.floci.az.core.auth.StorageSasAuthorization;
 import io.floci.az.services.blob.BlobAccessGate;
 import io.floci.az.services.blob.BlobLeaseService;
 import io.floci.az.services.blob.BlobServiceHandler;
+import io.floci.az.services.blob.BlobServiceProperties;
 import io.floci.az.services.blob.UserDelegationKeyService;
 import io.floci.az.services.queue.QueueAccessGate;
 import io.floci.az.services.queue.QueueServiceHandler;
@@ -46,7 +47,7 @@ class StorageAccountPartialSweepTest {
         StorageBackend<String, StoredObject> store = store();
         BlobServiceHandler blobs = new BlobServiceHandler(factory("blob", store), mock(EmulatorConfig.class),
                 mock(UserDelegationKeyService.class), mock(StorageSasAuthorization.class), new BlobLeaseService(),
-                mock(BlobAccessGate.class), mock(AuthPipeline.class));
+                mock(BlobServiceProperties.class), mock(BlobAccessGate.class), mock(AuthPipeline.class));
 
         assertRetrySweepsEverything(store, "logs", "/a.txt", () -> blobs.deleteContainers(ACCOUNT));
     }

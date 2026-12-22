@@ -174,6 +174,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
     private final DataLakePathOperations dataLakePathOperations;
 
     private final BlobLeaseService leaseService;
+    private final BlobServiceProperties serviceProperties;
     private final BlobAccessGate accessGate;
     private final AuthPipeline authPipeline;
     private final BlobEtags etags = new BlobEtags();
@@ -183,6 +184,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                               UserDelegationKeyService userDelegationKeyService,
                               StorageSasAuthorization sasAuthorization,
                               BlobLeaseService leaseService,
+                              BlobServiceProperties serviceProperties,
                               BlobAccessGate accessGate,
                               AuthPipeline authPipeline) {
         this.config = config;
@@ -191,6 +193,7 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
         this.userDelegationKeyService = userDelegationKeyService;
         this.sasAuthorization = sasAuthorization;
         this.leaseService = leaseService;
+        this.serviceProperties = serviceProperties;
         this.store = storageFactory.create("blob");
         this.dataLakePathOperations = new DataLakePathOperations(store);
     }
@@ -248,9 +251,9 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 response = submitBatch(request, null);
             } else if ("service".equals(query.get("restype")) && "properties".equals(query.get("comp"))) {
                 if ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)) {
-                    response = getBlobServiceProperties();
+                    response = getBlobServiceProperties(request, "HEAD".equalsIgnoreCase(method));
                 } else if ("PUT".equalsIgnoreCase(method)) {
-                    response = Response.accepted().build();
+                    response = setBlobServiceProperties(request);
                 } else {
                     response = notImplemented();
                 }
@@ -608,30 +611,37 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                 && request.headers().getHeaderString("x-ms-rename-source") == null;
     }
 
-    private Response getBlobServiceProperties() {
-        String xml = new XmlBuilder()
-            .start("StorageServiceProperties")
-                .start("Logging")
-                    .elem("Version", "1.0")
-                    .elem("Delete", "false")
-                    .elem("Read", "false")
-                    .elem("Write", "false")
-                    .start("RetentionPolicy").elem("Enabled", "false").end("RetentionPolicy")
-                .end("Logging")
-                .start("HourMetrics")
-                    .elem("Version", "1.0")
-                    .elem("Enabled", "false")
-                    .start("RetentionPolicy").elem("Enabled", "false").end("RetentionPolicy")
-                .end("HourMetrics")
-                .start("MinuteMetrics")
-                    .elem("Version", "1.0")
-                    .elem("Enabled", "false")
-                    .start("RetentionPolicy").elem("Enabled", "false").end("RetentionPolicy")
-                .end("MinuteMetrics")
-                .start("StaticWebsite").elem("Enabled", "false").end("StaticWebsite")
-            .end("StorageServiceProperties")
-            .build();
-        return Response.ok(xml, "application/xml").build();
+    /** Get Blob Service Properties: the account's one setting, which ARM's {@code blobServices/default} shares. */
+    private Response getBlobServiceProperties(AzureRequest request, boolean headOnly) {
+        if (headOnly) {
+            return Response.ok().type("application/xml").build();
+        }
+        return Response.ok(serviceProperties.toXml(request.accountName()), "application/xml").build();
+    }
+
+    /**
+     * Set Blob Service Properties: 202 once the root elements of the body are kept. A body that is not well-formed
+     * is {@code 400 InvalidXmlDocument}, and a node whose value has the wrong type (a {@code Days} that is no
+     * number) {@code 400 InvalidXmlNodeValue}, the codes Azure's error table gives for them; neither changes
+     * anything.
+     */
+    private Response setBlobServiceProperties(AzureRequest request) {
+        try {
+            serviceProperties.applyXml(request.accountName(),
+                    new String(request.bodyStream().readAllBytes(), StandardCharsets.UTF_8));
+        } catch (BlobServiceProperties.InvalidBodyException e) {
+            LOGGER.debugv("Rejecting Blob service properties for {0}: {1}", request.accountName(), e.getMessage());
+            return e.wellFormed()
+                    ? new AzureErrorResponse("InvalidXmlNodeValue", "The value provided for one of the XML nodes in "
+                            + "the request body was not in the correct format.")
+                            .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode())
+                    : new AzureErrorResponse("InvalidXmlDocument", "XML specified is not syntactically valid.")
+                            .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        } catch (IOException e) {
+            return new AzureErrorResponse("InvalidXmlDocument", "XML specified is not syntactically valid.")
+                    .toXmlResponse(Response.Status.BAD_REQUEST.getStatusCode());
+        }
+        return Response.accepted().build();
     }
 
     private Response getContainer(AzureRequest request, String containerName, boolean headOnly) {

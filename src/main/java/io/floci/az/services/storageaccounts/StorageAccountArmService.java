@@ -21,6 +21,7 @@ import io.floci.az.core.cloud.CloudProfile;
 import io.floci.az.core.cloud.CloudSuffix;
 import io.floci.az.services.blob.BlobLeaseService;
 import io.floci.az.services.blob.BlobServiceHandler;
+import io.floci.az.services.blob.BlobServiceProperties;
 import io.floci.az.services.queue.QueueServiceHandler;
 import io.floci.az.services.table.TableServiceHandler;
 import io.floci.core.lifecycle.Resettable;
@@ -126,8 +127,8 @@ public class StorageAccountArmService
     private final ArmResourceStore<Map<String, Object>> accounts;
     /** Each account's {@code managementPolicies/default}, in the accounts' backend. */
     private final ArmResourceStore<Map<String, Object>> managementPolicies;
-    /** Each account's {@code blobServices/default} as last set, in the accounts' backend. */
-    private final ArmResourceStore<Map<String, Object>> blobServices;
+    /** Each account's {@code blobServices/default}: the setting the Blob data plane's service properties share. */
+    private final BlobServiceProperties blobServiceProperties;
     private final GlobalNameRegistry names;
     private final EmulatorConfig config;
     private final BlobServiceHandler blobHandler;
@@ -139,7 +140,8 @@ public class StorageAccountArmService
 
     @Inject
     public StorageAccountArmService(StorageFactory storageFactory, GlobalNameRegistry names, EmulatorConfig config,
-                                    BlobServiceHandler blobHandler, QueueServiceHandler queueHandler,
+                                    BlobServiceHandler blobHandler, BlobServiceProperties blobServiceProperties,
+                                    QueueServiceHandler queueHandler,
                                     TableServiceHandler tableHandler, CloudDefaults defaults, StorageAccountKeys keys) {
         this.defaults = defaults;
         this.keys = keys;
@@ -149,8 +151,7 @@ public class StorageAccountArmService
             StorageAccountArmService::idOf, key -> false);
         this.managementPolicies = ArmResourceStore.create(storageFactory, STORE, MANAGEMENT_POLICY_TYPE,
             documentType(), StorageAccountArmService::idOf, key -> false);
-        this.blobServices = ArmResourceStore.create(storageFactory, STORE, BLOB_SERVICE_TYPE, documentType(),
-            StorageAccountArmService::idOf, key -> false);
+        this.blobServiceProperties = blobServiceProperties;
         this.names = names;
         this.config = config;
         this.blobHandler = blobHandler;
@@ -332,9 +333,12 @@ public class StorageAccountArmService
 
     /**
      * {@code BlobServices_SetServiceProperties} and {@code _GetServiceProperties} (2025-08-01), both 200. The PUT's
-     * {@code properties} replace the ones set before, as a PUT does; azurerm always sends the whole set. Until one is
-     * set the GET answers the synthesized empty service, which azurerm reads back for every account. Synchronized
-     * with {@link #delete} like the policy.
+     * {@code properties} replace the ones set before, as a PUT does; azurerm always sends the whole set. They are the
+     * one setting the Blob data plane's Set and Get Blob Service Properties also write and read
+     * ({@link BlobServiceProperties}), so its {@code cors}, {@code defaultServiceVersion},
+     * {@code deleteRetentionPolicy} and {@code staticWebsite} are the data plane's. Until either plane sets one the
+     * GET answers empty {@code properties}, which azurerm reads back for every account. Synchronized with
+     * {@link #delete} like the policy.
      */
     private synchronized Response handleBlobService(AzureRequest req, String path, String method,
                                                     ArmResourceId accountId) {
@@ -349,13 +353,11 @@ public class StorageAccountArmService
                     yield invalidContent("properties must be an object.");
                 }
                 Map<String, Object> properties = new LinkedHashMap<>(ArmJson.cast(requested));
-                Map<String, Object> written = blobServices.createOrUpdate(id,
-                        ignored -> childDocument(id.id(), BLOB_SERVICE_TYPE, properties)).stored().value();
-                yield Response.ok(written).build();
+                Map<String, Object> written = blobServiceProperties.replaceArmProperties(accountId.name(), properties);
+                yield Response.ok(childDocument(id.id(), BLOB_SERVICE_TYPE, written)).build();
             }
-            case "GET" -> blobServices.get(id)
-                    .map(stored -> Response.ok(stored.value()).build())
-                    .orElseGet(() -> serviceProperties(path, "blobServices"));
+            case "GET" -> Response.ok(childDocument(id.id(), BLOB_SERVICE_TYPE,
+                    blobServiceProperties.armProperties(accountId.name()))).build();
             default -> Response.status(405).build();
         };
     }
@@ -401,8 +403,7 @@ public class StorageAccountArmService
     }
 
     /**
-     * The synthesized {@code default} service of an account: {@code blobServices} until its properties are set,
-     * {@code queueServices}, and {@code fileServices}, which azurerm reads back for every StorageV2 account.
+     * The synthesized {@code default} service of an account: {@code queueServices} and {@code fileServices}, which azurerm reads back for every StorageV2 account.
      */
     private static Response serviceProperties(String path, String service) {
         return Response.ok(Map.of("id", withoutQuery(path), "name", "default",
@@ -715,10 +716,10 @@ public class StorageAccountArmService
             tableHandler.deleteTables(account);
             blobHandler.setAllowBlobPublicAccess(account, true);
             keys.forget(id.name());
+            blobServiceProperties.forget(account);
         });
         accounts.delete(id);
         managementPolicies.delete(childId(id.id() + "/managementPolicies/default"));
-        blobServices.delete(childId(id.id() + "/blobServices/default"));
         return Response.ok().build();
     }
 
@@ -986,7 +987,6 @@ public class StorageAccountArmService
     public void clear() {
         accounts.clear();
         managementPolicies.clear();
-        blobServices.clear();
     }
 
     private static CloudProfile cloud(AzureRequest req) {
