@@ -183,6 +183,8 @@ class CompatModeGoldenTest {
             .body("golden blob body"), "PUT", "/devstoreaccount1/golden-container/golden.txt");
         script.step("blob get", given(), "GET", "/devstoreaccount1/golden-container/golden.txt");
         script.step("queue create", given(), "PUT", "/devstoreaccount1-queue/golden-queue");
+        // Fix (Key Vault's missing-token body): main answered the challenge with an empty body; Azure sends
+        // {"error":{"code":"Unauthorized","message":"AKV10000: ..."}} beside it. Same status and challenge.
         script.step("key vault challenge without a token", given(), "GET",
             "/devstoreaccount1-keyvault/secrets?api-version=7.4");
         script.finish();
