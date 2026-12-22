@@ -397,9 +397,11 @@ public class AppConfigArmService implements StoreIndexSource, Resettable {
                 ArmResourceId.parse(idOf(store)).map(ArmResourceId::subscriptionId).orElse("")));
     }
 
+    /** The store {@code account} names, in any case: on Azure it is a host name, which DNS reads case-insensitively. */
     private Optional<Map<String, Object>> storeOf(String account) {
+        String wanted = dataPlaneAccount(account);
         return stores.all().stream().map(ArmResourceStore.Stored::value)
-                .filter(store -> dataPlaneAccount(String.valueOf(store.get("name"))).equals(account))
+                .filter(store -> dataPlaneAccount(String.valueOf(store.get("name"))).equals(wanted))
                 .findFirst();
     }
 
