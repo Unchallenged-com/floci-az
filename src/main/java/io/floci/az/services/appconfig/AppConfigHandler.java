@@ -6,6 +6,7 @@ import io.floci.az.core.AzureServiceHandler;
 import io.floci.az.core.ServiceRoutes;
 import io.floci.az.core.StoredObject;
 import io.floci.az.core.arm.ArmJson;
+import io.floci.az.core.arm.ArmPaths;
 import io.floci.az.services.appconfig.AppConfigModels.OperationDetails;
 import io.floci.az.services.appconfig.AppConfigModels.Page;
 import io.floci.core.json.CoreJackson;
@@ -76,13 +77,19 @@ public class AppConfigHandler implements AzureServiceHandler, Resettable {
     private final SyncTokens syncTokens;
 
     private final EmulatorConfig config;
-
+    /** The {@code Microsoft.AppConfiguration} management plane. */
+    private final AppConfigArmService arm;
+    /** The data plane's caller check. */
+    private final AppConfigAccess access;
 
     @Inject
-    public AppConfigHandler(StorageFactory factory, SyncTokens syncTokens, EmulatorConfig config) {
+    public AppConfigHandler(StorageFactory factory, SyncTokens syncTokens, EmulatorConfig config,
+                            AppConfigArmService arm, AppConfigAccess access) {
         this.config = config;
         this.store = factory.create("appconfig");
         this.syncTokens = syncTokens;
+        this.arm = arm;
+        this.access = access;
     }
 
     @Override
@@ -101,6 +108,7 @@ public class AppConfigHandler implements AzureServiceHandler, Resettable {
     public ServiceRoutes routes() {
         return ServiceRoutes.builder()
                 .account("-appconfig", "appconfig")
+                .provider(AppConfigArmSurface.NAMESPACE)
                 .build();
 
     }
@@ -111,6 +119,15 @@ public class AppConfigHandler implements AzureServiceHandler, Resettable {
         String method = req.method().toUpperCase();
 
         LOG.debugf("AppConfig %s /%s", method, path);
+
+        // Only a request that passed the ARM request gate reaches the management plane.
+        if (req.armCall() != null && ArmPaths.hasProvider("/" + path, AppConfigArmSurface.NAMESPACE)) {
+            return arm.handle(req);
+        }
+        Optional<Response> refusal = access.refusal(req, req.accountName());
+        if (refusal.isPresent()) {
+            return refusal.get();
+        }
 
         if (path.startsWith("kv/")) {
             String key = path.substring(3);
@@ -184,6 +201,12 @@ public class AppConfigHandler implements AzureServiceHandler, Resettable {
         }
 
         return notImplemented();
+    }
+
+    /** Deletes every key-value, revision and snapshot of {@code account}: its store was deleted. */
+    public void dropAccount(String account) {
+        String prefix = account + "/";
+        store.scan(key -> key.startsWith(prefix)).forEach(object -> store.delete(object.key()));
     }
 
     // -------------------------------------------------------------------------

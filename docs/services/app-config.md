@@ -42,7 +42,101 @@ in the emulator.
 
 !!! note "Out of scope (future work)"
     Dedicated `Check*` HEAD operations with full header parity, problem+json bodies on every non-404
-    error path, snapshot retention/expiry enforcement, and the OAuth (AAD) auth flow.
+    error path, and snapshot retention/expiry enforcement.
+
+## Management plane (Microsoft.AppConfiguration)
+
+`az appconfig create`, `az appconfig credential list` and `regenerate`, the azurerm resource
+`azurerm_app_configuration` and the management SDKs reach floci-az's ARM endpoint:
+
+| Operation | Path under `/subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.AppConfiguration` |
+|---|---|
+| Create or update, get, update (PATCH), delete a store | `configurationStores/{store}` |
+| List stores in a resource group or a subscription | `configurationStores` |
+| List the access keys | `configurationStores/{store}/listKeys` |
+| Regenerate an access key (`{"id": "<key id>"}`) | `configurationStores/{store}/regenerateKey` |
+
+A store is the data-plane account of its name lowercase: its `endpoint` is `http://localhost:4577/{store}-appconfig`
+as the caller reached floci-az, and its key-values are that account's. A store has two read-write keys (`Primary`,
+`Secondary`) and two read-only keys (`Primary Read Only`, `Secondary Read Only`), each with its connection string
+(`Endpoint=...;Id=...;Secret=...`). `regenerateKey` gives the key a new value and keeps its id. As in Azure,
+`disableLocalAuth: true` deletes the keys (`listKeys` answers none), and setting it back to `false` makes four new ones.
+
+How it departs from Azure:
+
+- Every write finishes before the response: the body already reads `Succeeded` and no polling header is sent.
+- Deleting a store deletes it and its key-values at once: there is no soft delete, so no deleted store to recover
+  or purge.
+- A key's value is 256 random bits, base64; Azure does not document the format. A `regenerateKey` naming an id the
+  store does not have is `400 BadRequest`, in the emulator's words.
+- Replicas, private endpoints, snapshots and key-values through ARM are not served.
+
+## Authentication
+
+By default the data plane serves any request, signed or not. With `parity-overrides.strict-app-config-keys` (on
+from `parity: strict`) a request is served only when:
+
+- it is signed with the HMAC-SHA256 scheme of Learn's "Azure App Configuration REST API - HMAC authentication" by
+  one of the store's current access keys (`Credential` is the key's id, `SignedHeaders` includes `x-ms-date` or
+  `Date`, `host` and `x-ms-content-sha256`, the date is within 15 minutes); or
+- it carries a Bearer token the emulator's Entra issued for `https://appconfig.azure.com` or `https://azconfig.io`
+  (their national counterparts in the other clouds), in the tenant of the store's subscription. Its role is checked
+  only with `parity-overrides.strict-data-roles` (see [Data roles](#data-roles)).
+
+The refusals are Learn's, with no body:
+
+| Request | Answer |
+|---|---|
+| No `Authorization`, or another scheme | `401`, `WWW-Authenticate: HMAC-SHA256, Bearer` |
+| A missing `Credential`, `SignedHeaders` or `Signature` | `401`, `error_description="<name> is required"` |
+| A required header not signed, or a signed header not sent | `401`, `"<header> is required as a signed header"`, `"Signed request header '<header>' is not provided"` |
+| A date that does not parse, or more than 15 minutes away | `401`, `"Invalid access token date"`, `"The access token has expired"` |
+| A key id the store does not have (another store's, a regenerated store's after `disableLocalAuth`) | `401`, `"Invalid Credential"` |
+| A signature no current key value gives | `401`, `"Invalid Signature"` |
+| A write signed with a read-only key | `403` |
+| A token not issued by the emulator for App Configuration | `401`, `WWW-Authenticate: HMAC-SHA256, Bearer error="invalid_token", error_description="Authorization token failed validation"` |
+| A token of another tenant | `401`, the same header with Learn's wrong-issuer description |
+
+The official SDKs sign as Azure accepts them: azure-data-appconfiguration (Java) signs `Host;Date;x-ms-content-sha256`
+and sends `Host` without the port; azure-appconfiguration (Python) signs the URL's host with its port, signs the
+path relative to the store's endpoint (here without `/{store}-appconfig`; on Azure the endpoint is the host's root,
+so the two are the same) and dates the request `%b, %d %Y %H:%M:%S.%f GMT` rather than RFC 1123. floci-az accepts
+both paths and both dates. Both ask Entra for
+`https://appconfig.azure.com/.default` on an endpoint that is not an Azure host.
+
+The HMAC `WWW-Authenticate` reads `HMAC-SHA256 error="invalid_token" error_description="...", Bearer`.
+
+Gaps: `x-ms-content-sha256` is checked as a signed header, not against the body (Learn names no refusal for a
+mismatch); a data-plane account with no `configurationStores` resource has no keys, so only a Bearer token reaches
+it; the per-store audience `https://{store}.azconfig.io`, which neither SDK asks for, is not accepted.
+
+### Data roles
+
+With `parity-overrides.strict-data-roles` (on from `parity: strict`), a request with a Bearer token is served only
+when the token's principal (its `oid`), or a group it belongs to, directly or through other groups, holds a role at
+the store, its resource group, its subscription, a management group above it or the tenant root, whose
+`DataActions` minus `NotDataActions` include the request's data action. The actions are Learn's (Authorization in
+Azure App Configuration, Microsoft Entra ID):
+
+| Request | Data action |
+|---|---|
+| `GET`, `HEAD` on `kv`, `keys`, `labels`, `revisions` | `Microsoft.AppConfiguration/configurationStores/keyValues/read` |
+| `PUT` on `kv`, `PUT` and `DELETE` on `locks` | `.../keyValues/write` |
+| `DELETE` on `kv` | `.../keyValues/delete` |
+| `GET`, `HEAD` on `snapshots`, `operations` | `.../snapshots/read` |
+| `PUT` on `snapshots` | `.../snapshots/write` |
+| `PATCH` on `snapshots` (archive, recover) | `.../snapshots/archive/action` |
+
+App Configuration Data Reader (`*/read`) reads; App Configuration Data Owner (`*/read`, `*/write`, `*/delete`,
+`*/action`) also writes. Owner, Contributor and the other control-plane roles hold no data action. A request
+without the role is `403`, with no body, as Learn shows it. An access key is not a role: HMAC requests are not
+checked.
+
+Gaps: Learn names no data action for a lock or for `operations`, so a lock is a key-value write and `operations` a
+snapshot read; with only the two built-in data roles this changes nothing. A data-plane account with no
+`configurationStores` resource has no scope to hold a role at, so every Bearer request to it is `403`. Group
+membership is read from the directory at each request, where Azure reads it from the token; an assignment applies
+at once, where Azure allows up to 15 minutes. Deny assignments and conditions are not evaluated.
 
 ## Endpoint
 

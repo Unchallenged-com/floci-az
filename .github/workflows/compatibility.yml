@@ -163,9 +163,15 @@ jobs:
           - sdk-test-python
           # The tests marked strict_storage_access, against an emulator with strict storage access on.
           - sdk-test-python-strict
+          # The tests marked strict_app_config_keys, against an emulator with strict App Configuration keys on.
+          - sdk-test-python-strict-app-config
           - sdk-test-java
           # The Java messaging tests against an emulator in published endpoint mode (the Testcontainers shape).
           - sdk-test-java-published
+          # The Java App Configuration SDK test that needs strict App Configuration keys, against an emulator with them on.
+          - sdk-test-java-strict-app-config
+          # The Java App Configuration SDK test that needs data roles, against an emulator with strict keys and data roles on.
+          - sdk-test-java-strict-data-roles
           - sdk-test-dotnet
           - sdk-test-node
           - sdk-test-cpp
@@ -203,6 +209,13 @@ jobs:
               -e FLOCI_AZ_PARITY_OVERRIDES_STRICT_STORAGE_ACCESS=true
             extra_env: >-
               -e PYTEST_ADDOPTS=-mstrict_storage_access
+          - test: sdk-test-python-strict-app-config
+            suite: sdk-test-python
+            min_tests: 1
+            emulator_env: >-
+              -e FLOCI_AZ_PARITY_OVERRIDES_STRICT_APP_CONFIG_KEYS=true
+            extra_env: >-
+              -e PYTEST_ADDOPTS=-mstrict_app_config_keys
           - test: sdk-test-java
             min_tests: 150
             emulator_env: >-
@@ -235,6 +248,21 @@ jobs:
               -e SERVICEBUS_NAMESPACE=default
               -e AZURE_POD_IDENTITY_AUTHORITY_HOST=http://floci-az:4577
               -e MAVEN_ARGS=-Dtest=ServiceBusCompatibilityTest,ServiceBusLazyStartTest,ServiceBusRuleCompatibilityTest,ServiceBusSessionExpiryCompatibilityTest,ServiceBusTopicManagementCompatibilityTest,EventHubCompatibilityTest,EventHubNamespaceManagementTest,EventHubSdkCompatibilityTest,EventHubStreamCompatibilityTest
+          - test: sdk-test-java-strict-app-config
+            suite: sdk-test-java
+            min_tests: 2
+            emulator_env: >-
+              -e FLOCI_AZ_PARITY_OVERRIDES_STRICT_APP_CONFIG_KEYS=true
+            extra_env: >-
+              -e MAVEN_ARGS=-Dtest=AppConfigStrictCompatibilityTest
+          - test: sdk-test-java-strict-data-roles
+            suite: sdk-test-java
+            min_tests: 1
+            emulator_env: >-
+              -e FLOCI_AZ_PARITY_OVERRIDES_STRICT_APP_CONFIG_KEYS=true
+              -e FLOCI_AZ_PARITY_OVERRIDES_STRICT_DATA_ROLES=true
+            extra_env: >-
+              -e MAVEN_ARGS=-Dtest=AppConfigDataRolesCompatibilityTest
           - test: sdk-test-dotnet
             min_tests: 20
             emulator_env: >-
