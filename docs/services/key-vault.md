@@ -76,6 +76,9 @@ http://localhost:4577/{accountName}-keyvault
 Default account: `devstoreaccount1`
 Default endpoint: `http://localhost:4577/devstoreaccount1-keyvault`
 
+Vault names are case-insensitive, as Azure's resource names are: `/MyVault-keyvault` and `/myvault-keyvault` serve the
+same keys, secrets and certificates, as do the host names a vault is reached by.
+
 When TLS is enabled, host-based routing also works: `https://{vault}.vault.azure.net` and
 `https://{vault}.managedhsm.azure.net` route to the matching Key Vault / Managed HSM when DNS
 resolves those names to floci-az. These portless URLs target port 443, so publish or forward

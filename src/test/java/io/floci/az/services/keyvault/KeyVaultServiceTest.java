@@ -1,9 +1,11 @@
 package io.floci.az.services.keyvault;
 
 import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -169,5 +171,24 @@ class KeyVaultServiceTest {
             given().header("Authorization", "Bearer test-token")
                     .when().delete(vault + "deletedkeys/example").then().statusCode(204);
         }
+    }
+
+    @Test
+    void aVaultNamedInAnotherCaseServesTheSameSecrets() {
+        // Vault names are case-insensitive, and a vault's endpoint is a host name, which DNS reads case-insensitively.
+        String name = "Kv" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        given().header("Authorization", "Bearer test-token")
+                .contentType("application/json").body(Map.of("value", "secret-value"))
+                .when().put("/" + name + "-keyvault/secrets/example?api-version=7.4")
+                .then().statusCode(200);
+
+        given().header("Authorization", "Bearer test-token")
+                .when().get("/" + name.toLowerCase(Locale.ROOT) + "-keyvault/secrets/example?api-version=7.4")
+                .then().statusCode(200)
+                .body("value", equalTo("secret-value"));
+        given().header("Authorization", "Bearer test-token")
+                .when().get("/" + name.toUpperCase(Locale.ROOT) + "-keyvault/secrets?api-version=7.4")
+                .then().statusCode(200)
+                .body("value", hasSize(1));
     }
 }

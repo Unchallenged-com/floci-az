@@ -83,7 +83,8 @@ public class KeyVaultHandler implements AzureServiceHandler, Resettable {
     public Response handle(AzureRequest req) {
         // Certificate ownership checks and mutation must exclude independent key/secret writes.
         synchronized (store) {
-            return handleStoredRequest(req);
+            // Vault names are case-insensitive: the secrets of /Vault-keyvault and /vault-keyvault are one vault's.
+            return handleStoredRequest(req.withAccountNameLowercase());
         }
     }
 
