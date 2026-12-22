@@ -43,6 +43,7 @@ class ParityConfigTest {
         Map.entry("strict-storage-keys", ParityLevel.STRICT),
         Map.entry("strict-diagnostic-settings", ParityLevel.STRICT),
         Map.entry("strict-storage-access", ParityLevel.STRICT),
+        Map.entry("strict-cosmos-keys", ParityLevel.STRICT),
         Map.entry("strict-app-config-keys", ParityLevel.STRICT),
         Map.entry("strict-data-roles", ParityLevel.STRICT),
         Map.entry("strict-arm-roles", ParityLevel.STRICT));
@@ -66,6 +67,7 @@ class ParityConfigTest {
         new Override("strict-storage-keys", EmulatorConfig::strictStorageKeys),
         new Override("strict-diagnostic-settings", EmulatorConfig::strictDiagnosticSettings),
         new Override("strict-storage-access", EmulatorConfig::strictStorageAccess),
+        new Override("strict-cosmos-keys", EmulatorConfig::strictCosmosKeys),
         new Override("strict-app-config-keys", EmulatorConfig::strictAppConfigKeys),
         new Override("strict-data-roles", EmulatorConfig::strictDataRoles),
         new Override("strict-arm-roles", EmulatorConfig::strictArmRoles));
@@ -105,6 +107,7 @@ class ParityConfigTest {
         when(overrides.strictStorageKeys()).thenReturn(Optional.ofNullable(explicit.get("strict-storage-keys")));
         when(overrides.strictDiagnosticSettings()).thenReturn(Optional.ofNullable(explicit.get("strict-diagnostic-settings")));
         when(overrides.strictStorageAccess()).thenReturn(Optional.ofNullable(explicit.get("strict-storage-access")));
+        when(overrides.strictCosmosKeys()).thenReturn(Optional.ofNullable(explicit.get("strict-cosmos-keys")));
         when(overrides.strictAppConfigKeys()).thenReturn(Optional.ofNullable(explicit.get("strict-app-config-keys")));
         when(overrides.strictDataRoles()).thenReturn(Optional.ofNullable(explicit.get("strict-data-roles")));
         when(overrides.strictArmRoles()).thenReturn(Optional.ofNullable(explicit.get("strict-arm-roles")));

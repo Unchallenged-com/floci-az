@@ -6,6 +6,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.Base64;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -14,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.hamcrest.Matchers.containsInAnyOrder;
@@ -170,22 +174,87 @@ class CosmosArmServiceTest {
     }
 
     @Test
-    void theKeysAndConnectionStringsAnswerTheEmulatorKeyAndEndpoint() {
+    void anAccountHasFourDistinctKeysThePrimaryOneTheEmulatorKey() {
         createAccount("cosmos-keys");
 
-        given().post(account("cosmos-keys") + "/listKeys" + API).then().statusCode(200)
+        Map<String, String> keys = given().post(account("cosmos-keys") + "/listKeys" + API).then().statusCode(200)
                 .body("primaryMasterKey", equalTo(CosmosArmService.EMULATOR_KEY))
-                .body("secondaryMasterKey", equalTo(CosmosArmService.EMULATOR_KEY))
-                .body("primaryReadonlyMasterKey", equalTo(CosmosArmService.EMULATOR_KEY));
+                .extract().jsonPath().getMap("$", String.class, String.class);
+        assertEquals(4, Set.copyOf(keys.values()).size(), "four distinct keys: " + keys);
+        for (String key : keys.values()) {
+            assertEquals(64, Base64.getDecoder().decode(key).length);
+        }
         given().get(account("cosmos-keys") + "/readonlykeys" + API).then().statusCode(200)
-                .body("primaryReadonlyMasterKey", equalTo(CosmosArmService.EMULATOR_KEY))
+                .body("primaryReadonlyMasterKey", equalTo(keys.get("primaryReadonlyMasterKey")))
+                .body("secondaryReadonlyMasterKey", equalTo(keys.get("secondaryReadonlyMasterKey")))
                 .body("$", not(hasKey("primaryMasterKey")));
         given().post(account("cosmos-keys") + "/listConnectionStrings" + API).then().statusCode(200)
                 .body("connectionStrings", hasSize(4))
                 .body("connectionStrings.description", hasItem("Primary SQL Connection String"))
                 .body("connectionStrings[0].connectionString", endsWith(
-                        "/cosmos-keys-cosmos/;AccountKey=" + CosmosArmService.EMULATOR_KEY + ";"));
+                        "/cosmos-keys-cosmos/;AccountKey=" + keys.get("primaryMasterKey") + ";"))
+                .body("connectionStrings[1].connectionString", endsWith(
+                        ";AccountKey=" + keys.get("secondaryMasterKey") + ";"))
+                .body("connectionStrings[2].connectionString", endsWith(
+                        ";AccountKey=" + keys.get("primaryReadonlyMasterKey") + ";"))
+                .body("connectionStrings[3].connectionString", endsWith(
+                        ";AccountKey=" + keys.get("secondaryReadonlyMasterKey") + ";"));
         given().post(account("cosmos-missing") + "/listKeys" + API).then().statusCode(404);
+    }
+
+    @Test
+    void regeneratingAKeyReplacesThatKeyAlone() {
+        createAccount("cosmos-rotate");
+        Map<String, String> before = given().post(account("cosmos-rotate") + "/listKeys" + API).then()
+                .statusCode(200).extract().jsonPath().getMap("$", String.class, String.class);
+
+        given().contentType("application/json").body("{\"keyKind\": \"primary\"}")
+                .post(account("cosmos-rotate") + "/regenerateKey" + API).then().statusCode(200);
+        given().contentType("application/json").body("{\"keyKind\": \"secondaryReadonly\"}")
+                .post(account("cosmos-rotate") + "/regenerateKey" + API).then().statusCode(200);
+
+        Map<String, String> after = given().post(account("cosmos-rotate") + "/listKeys" + API).then()
+                .statusCode(200).extract().jsonPath().getMap("$", String.class, String.class);
+        assertNotEquals(before.get("primaryMasterKey"), after.get("primaryMasterKey"));
+        assertEquals(64, Base64.getDecoder().decode(after.get("primaryMasterKey")).length);
+        assertEquals(before.get("secondaryMasterKey"), after.get("secondaryMasterKey"));
+        assertEquals(before.get("primaryReadonlyMasterKey"), after.get("primaryReadonlyMasterKey"));
+        assertNotEquals(before.get("secondaryReadonlyMasterKey"), after.get("secondaryReadonlyMasterKey"));
+    }
+
+    @Test
+    void regeneratingAKeyOfNoKindOrOfAMissingAccountIsRefused() {
+        createAccount("cosmos-badkind");
+
+        given().contentType("application/json").body("{\"keyKind\": \"tertiary\"}")
+                .post(account("cosmos-badkind") + "/regenerateKey" + API).then().statusCode(400)
+                .body("error.code", equalTo("BadRequest"));
+        given().contentType("application/json").body("{}")
+                .post(account("cosmos-badkind") + "/regenerateKey" + API).then().statusCode(400);
+        given().contentType("application/json").body("{\"keyKind\": \"primary\"}")
+                .post(account("cosmos-nowhere") + "/regenerateKey" + API).then().statusCode(404);
+    }
+
+    @Test
+    void anAccountCreatedAgainUnderItsNameGetsNewKeys() {
+        createAccount("cosmos-reborn");
+        String secondary = given().post(account("cosmos-reborn") + "/listKeys" + API).then().statusCode(200)
+                .extract().path("secondaryMasterKey");
+
+        given().delete(account("cosmos-reborn") + API).then().statusCode(204);
+        createAccount("cosmos-reborn");
+
+        given().post(account("cosmos-reborn") + "/listKeys" + API).then().statusCode(200)
+                .body("secondaryMasterKey", not(equalTo(secondary)));
+    }
+
+    @Test
+    void outsideStrictModeTheDataPlaneServesAnyKey() {
+        createAccount("cosmos-lax");
+
+        given().header("Authorization", "type%3Dmaster%26ver%3D1.0%26sig%3Dbm90LWEta2V5")
+                .header("x-ms-date", "Tue, 15 Dec 2026 10:00:00 GMT")
+                .get("/cosmos-lax-cosmos/dbs").then().statusCode(200);
     }
 
     @Test

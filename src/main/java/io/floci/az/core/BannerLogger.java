@@ -294,6 +294,7 @@ public class BannerLogger {
         overrides.put("strict-storage-keys", config.strictStorageKeys());
         overrides.put("strict-diagnostic-settings", config.strictDiagnosticSettings());
         overrides.put("strict-storage-access", config.strictStorageAccess());
+        overrides.put("strict-cosmos-keys", config.strictCosmosKeys());
         overrides.put("strict-app-config-keys", config.strictAppConfigKeys());
         overrides.put("strict-data-roles", config.strictDataRoles());
         overrides.put("strict-arm-roles", config.strictArmRoles());
@@ -313,6 +314,7 @@ public class BannerLogger {
                 Map.entry("strict-storage-keys", level.includes(ParityLevel.STRICT)),
                 Map.entry("strict-diagnostic-settings", level.includes(ParityLevel.STRICT)),
                 Map.entry("strict-storage-access", level.includes(ParityLevel.STRICT)),
+                Map.entry("strict-cosmos-keys", level.includes(ParityLevel.STRICT)),
                 Map.entry("strict-app-config-keys", level.includes(ParityLevel.STRICT)),
                 Map.entry("strict-data-roles", level.includes(ParityLevel.STRICT)),
                 Map.entry("strict-arm-roles", level.includes(ParityLevel.STRICT)));
