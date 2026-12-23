@@ -5,6 +5,7 @@ import io.floci.az.services.monitor.activitylog.ActivityLogEvent;
 import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
+import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -65,11 +66,19 @@ class ActivityLogExportTest {
                 .when().put(SA + "?api-version=2023-01-01").then().statusCode(isOneOf(200, 201));
     }
 
-    /** The AzureActivity rows of the workspace, as the query API answers them, one map per row. */
+    /**
+     * The AzureActivity rows of the workspace, as the query API answers them, one map per row; none while the
+     * workspace has no data, which the API answers 204.
+     */
     private List<Map<String, Object>> rows(String where) {
-        JsonPath result = given().contentType("application/json")
+        Response response = given().contentType("application/json")
                 .body(Map.of("query", "AzureActivity" + (where == null ? "" : " | where " + where)))
-                .when().post("/v1/workspaces/" + customerId + "/query").then().statusCode(200).extract().jsonPath();
+                .when().post("/v1/workspaces/" + customerId + "/query").then().statusCode(isOneOf(200, 204))
+                .extract().response();
+        if (response.statusCode() == 204) {
+            return List.of();
+        }
+        JsonPath result = response.jsonPath();
         List<String> columns = result.getList("tables[0].columns.name");
         List<List<Object>> values = result.getList("tables[0].rows");
         List<Map<String, Object>> out = new ArrayList<>();

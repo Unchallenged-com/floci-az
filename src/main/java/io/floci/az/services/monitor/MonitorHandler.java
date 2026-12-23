@@ -1079,8 +1079,8 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
     private Response handleQuery(AzureRequest req) {
         String path = req.resourcePath();
         String[] parts = path.split("/");
-        if (parts.length < 4) {
-            return Response.status(400).entity("Invalid query path").build();
+        if (parts.length != 4 || !"query".equals(parts[3])) {
+            return queryError(404, "PathNotFoundError", "The requested path does not exist", null);
         }
         Optional<String> customerId = liveCustomerId(parts[2]);
         if (customerId.isEmpty()) {
@@ -1088,12 +1088,26 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
         }
         String workspaceId = customerId.get();
 
+        // "If you send a POST request that's missing either the JSON body or the Content-Type: application/json
+        // header, the API returns an empty 200 response."
+        boolean post = "POST".equalsIgnoreCase(req.method());
+        if (post && !hasJsonContentType(req)) {
+            return Response.ok().build();
+        }
         Map<String, Object> queryBody = parseBody(req);
+        if (post && queryBody.isEmpty() && !declaresBody(req)) {
+            return Response.ok().build();
+        }
         String queryStr = (String) queryBody.get("query");
         String timespan = (String) queryBody.get("timespan");
 
         if (queryStr == null || queryStr.isBlank()) {
             return Response.status(400).entity("Missing query in request body").build();
+        }
+
+        // "If a workspace has no data in it, the API returns 204 No Content."
+        if (!hasRecords(workspaceId)) {
+            return Response.noContent().build();
         }
 
         String[] qParts = queryStr.split("\\|");
@@ -1125,7 +1139,9 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
         try {
             kqlResult = KqlEngine.execute(queryStr, records);
         } catch (Exception e) {
-            return Response.status(400).entity("Failed to execute KQL query: " + e.getMessage()).build();
+            LOG.debugf("KQL query refused: %s", e.getMessage());
+            return queryError(400, "BadArgumentError", "The request had some invalid properties",
+                Map.of("code", "SyntaxError", "message", "Syntax Error"));
         }
 
         Map<String, Object> tableMap = new LinkedHashMap<>();
@@ -1170,6 +1186,39 @@ public class MonitorHandler implements AzureServiceHandler, Resettable, ArmProvi
         synchronized (this) {
             return workspaceIndex().keySet().stream().filter(requested::equalsIgnoreCase).findFirst();
         }
+    }
+
+    private boolean hasRecords(String customerId) {
+        String prefix = customerId + "/";
+        return !store.scan(k -> k.regionMatches(true, 0, prefix, 0, prefix.length())).isEmpty();
+    }
+
+    private static boolean hasJsonContentType(AzureRequest req) {
+        MediaType type = req.headers() == null ? null : req.headers().getMediaType();
+        return type != null && type.isCompatible(MediaType.APPLICATION_JSON_TYPE);
+    }
+
+    /** Whether the request says it sends a body, which an empty JSON object, unlike no body, does. */
+    private static boolean declaresBody(AzureRequest req) {
+        if (req.headers() == null) {
+            return false;
+        }
+        String length = req.headers().getHeaderString("Content-Length");
+        if (length != null) {
+            return !"0".equals(length.trim());
+        }
+        return req.headers().getHeaderString("Transfer-Encoding") != null;
+    }
+
+    /** An error of the query API, in the shape its "Common API errors" reference shows. */
+    private static Response queryError(int status, String code, String message, Map<String, String> inner) {
+        Map<String, Object> error = new LinkedHashMap<>();
+        error.put("message", message);
+        error.put("code", code);
+        if (inner != null) {
+            error.put("innererror", inner);
+        }
+        return Response.status(status).entity(Map.of("error", error)).type(MediaType.APPLICATION_JSON).build();
     }
 
     /** The query API's {@code 404 WorkspaceNotFoundError}, as Azure answers a workspace it does not have. */

@@ -57,7 +57,7 @@ class WorkspaceCustomerIdTest {
         ingest("ws-first", "dcr-first", "only in the first");
 
         query(first).statusCode(200).body("tables[0].rows", hasSize(1));
-        query(second).statusCode(200).body("tables[0].rows", hasSize(0));
+        query(second).statusCode(204);
     }
 
     @Test
@@ -81,7 +81,7 @@ class WorkspaceCustomerIdTest {
         query(name).statusCode(200)
             .body("tables[0].rows", hasSize(1))
             .body("tables[0].rows[0][0]", equalTo("only in the named workspace"));
-        query(other).statusCode(200).body("tables[0].rows", hasSize(0));
+        query(other).statusCode(204);
     }
 
     @Test

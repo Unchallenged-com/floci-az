@@ -219,6 +219,17 @@ name is matched with or without the `Custom-` prefix and the `_CL` suffix used b
 does not exist, deleted ones included, answers `404` with
 `{"error": {"message": "The workspace could not be found", "code": "WorkspaceNotFoundError", "correlationId": ...}}`.
 
+The query API's other answers follow Azure Monitor's
+[common API errors](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/api/errors):
+
+- A query the engine cannot run answers `400` with
+  `{"error": {"message": "The request had some invalid properties", "code": "BadArgumentError", "innererror": {"code": "SyntaxError", "message": "Syntax Error"}}}`.
+  Operators and conditions outside the supported subset are skipped rather than refused.
+- A workspace with no data in any table answers `204` with no body.
+- A `POST` without a JSON body or without `Content-Type: application/json` answers an empty `200`.
+- A path under `/v1/workspaces/` other than `{workspaceId}/query` answers `404` with
+  `{"error": {"message": "The requested path does not exist", "code": "PathNotFoundError"}}`.
+
 ---
 
 ## Activity Log
