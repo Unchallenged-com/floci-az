@@ -2741,6 +2741,40 @@ public class BlobServiceTest {
     }
 
     @Test
+    void dataLakeCreatePathSetsTheOwnerAndGroupItIsGiven() {
+        given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER);
+        String owner = "11111111-1111-4111-8111-111111111111";
+        String group = "22222222-2222-4222-8222-222222222222";
+        given()
+            .header("Host", ACCOUNT + ".dfs.core.windows.net")
+            .header("x-ms-owner", owner)
+            .header("x-ms-group", group)
+            .when().put("/{container}/owned?resource=directory", CONTAINER)
+            .then().statusCode(201);
+        given()
+            .header("Host", ACCOUNT + ".dfs.core.windows.net")
+            .header("x-ms-owner", owner)
+            .when().put("/{container}/owned/file.txt?resource=file", CONTAINER)
+            .then().statusCode(201);
+
+        given()
+            .header("Host", ACCOUNT + ".dfs.core.windows.net")
+            .queryParam("action", "getAccessControl")
+            .when().head("/{container}/owned", CONTAINER)
+            .then()
+            .statusCode(200)
+            .header("x-ms-owner", owner)
+            .header("x-ms-group", group);
+        given()
+            .header("Host", ACCOUNT + ".dfs.core.windows.net")
+            .queryParam("action", "getAccessControl")
+            .when().head("/{container}/owned/file.txt", CONTAINER)
+            .then()
+            .statusCode(200)
+            .header("x-ms-owner", owner);
+    }
+
+    @Test
     void dataLakeConditionalCreateSupportsHadoopDefaultOverwriteProtocol() {
         given().put("/{account}/{container}?restype=container", ACCOUNT, CONTAINER);
 
