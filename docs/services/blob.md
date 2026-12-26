@@ -98,7 +98,8 @@ Blob XML responses, and the Data Lake Storage Gen2 DFS host alias.
 - **ADLS Gen2 / Hadoop ABFS 3.3.4 path operations** - supports the DFS wire shapes used by
   `org.apache.hadoop:hadoop-azure:3.3.4`: conditional file/directory create, path status and
   properties, append/flush, recursive delete, file/directory rename, POSIX owner/group/permission/ACL
-  metadata, `checkAccess`, and the ADLS Path Lease POST API. Hadoop's default conditional-create
+  metadata, `checkAccess`, and the ADLS Path Lease POST API. Path Create takes the owner and owning group
+  it is given in `x-ms-owner` and `x-ms-group` on an HNS account. Hadoop's default conditional-create
   overwrite flow (`409` -> status/ETag -> `If-Match`) is modeled explicitly. Access-control
   operations require an HNS-enabled account. Accounts listed in `hierarchical-namespace-accounts`
   have HNS enabled by default; ARM-created accounts can also enable it with

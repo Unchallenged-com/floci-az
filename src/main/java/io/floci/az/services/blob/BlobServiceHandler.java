@@ -2258,6 +2258,12 @@ public class BlobServiceHandler implements AzureServiceHandler, Resettable {
                             currentMetadata.get(DATALAKE_ACL_KEY), metadata.get(DATALAKE_PERMISSIONS_KEY)));
                 }
             }
+            if (isHierarchicalNamespaceEnabled(request.accountName())) {
+                // Learn's Path - Create: x-ms-owner and x-ms-group set the path's owner and owning group on a
+                // hierarchical namespace account, a new path's and an overwritten file's alike.
+                putIfHeaderPresent(request, metadata, "x-ms-owner", DATALAKE_OWNER_KEY);
+                putIfHeaderPresent(request, metadata, "x-ms-group", DATALAKE_GROUP_KEY);
+            }
 
             String requestedBlobType = request.queryParams().get("blobType");
             metadata.put("BlobType", "AppendBlob".equalsIgnoreCase(requestedBlobType)
