@@ -89,7 +89,7 @@ class ServiceBusHandlerUpdateOrderingTest {
 
     @Test
     void concurrentQueueUpdatesKeepStoredAndBrokerSettingsInOrder() throws Exception {
-        String key = "sb/account/demo/queues/work";
+        String key = "sb/devstoreaccount1/demo/queues/work";
         put(key, ServiceBusModels.QueueEntity.defaults("work", 10, 60, false, NO_DUPLICATES, LIFETIME));
         CountDownLatch applyingFirst = new CountDownLatch(1);
         CountDownLatch releaseFirst = new CountDownLatch(1);
@@ -115,8 +115,8 @@ class ServiceBusHandlerUpdateOrderingTest {
 
     @Test
     void subscriptionUpdateWaitsForRelatedTopicUpdate() throws Exception {
-        put("sb/account/demo/topics/orders", ServiceBusModels.TopicEntity.defaults("orders", NO_DUPLICATES, LIFETIME));
-        String key = "sb/account/demo/topics/orders/subscriptions/audit";
+        put("sb/devstoreaccount1/demo/topics/orders", ServiceBusModels.TopicEntity.defaults("orders", NO_DUPLICATES, LIFETIME));
+        String key = "sb/devstoreaccount1/demo/topics/orders/subscriptions/audit";
         put(key, ServiceBusModels.SubscriptionEntity.defaults("orders", "audit", 10, 60, false, LIFETIME));
         CountDownLatch applyingFirst = new CountDownLatch(1);
         CountDownLatch releaseFirst = new CountDownLatch(1);
@@ -147,8 +147,8 @@ class ServiceBusHandlerUpdateOrderingTest {
 
     @Test
     void deletingASubscriptionWaitsForItsUpdateExistenceCheck() throws Exception {
-        put("sb/account/demo/topics/orders", ServiceBusModels.TopicEntity.defaults("orders", NO_DUPLICATES, LIFETIME));
-        String key = "sb/account/demo/topics/orders/subscriptions/audit";
+        put("sb/devstoreaccount1/demo/topics/orders", ServiceBusModels.TopicEntity.defaults("orders", NO_DUPLICATES, LIFETIME));
+        String key = "sb/devstoreaccount1/demo/topics/orders/subscriptions/audit";
         put(key, ServiceBusModels.SubscriptionEntity.defaults("orders", "audit", 10, 60, false, LIFETIME));
         CountDownLatch readingSubscription = new CountDownLatch(1);
         CountDownLatch releaseRead = new CountDownLatch(1);
@@ -191,14 +191,14 @@ class ServiceBusHandlerUpdateOrderingTest {
 
     @Test
     void updatingAMissingSubscriptionAnswersNotFoundWithoutCreatingIt() throws Exception {
-        put("sb/account/demo/topics/orders", ServiceBusModels.TopicEntity.defaults("orders", NO_DUPLICATES, LIFETIME));
+        put("sb/devstoreaccount1/demo/topics/orders", ServiceBusModels.TopicEntity.defaults("orders", NO_DUPLICATES, LIFETIME));
 
         Response response = update("topics/orders/subscriptions/audit",
                 "<RequiresSession>true</RequiresSession><LockDuration>PT50S</LockDuration>");
 
         assertEquals(404, response.getStatus());
-        assertFalse(stored.containsKey("sb/account/demo/topics/orders/subscriptions/audit"));
-        assertFalse(stored.containsKey("sb/account/demo/topics/orders/subscriptions/audit/rules/$Default"));
+        assertFalse(stored.containsKey("sb/devstoreaccount1/demo/topics/orders/subscriptions/audit"));
+        assertFalse(stored.containsKey("sb/devstoreaccount1/demo/topics/orders/subscriptions/audit/rules/$Default"));
     }
 
     private void runOverlappingUpdates(String firstPath, String firstBody, String secondPath, String secondBody,

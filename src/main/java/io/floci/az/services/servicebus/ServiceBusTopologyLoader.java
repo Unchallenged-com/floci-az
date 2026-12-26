@@ -39,8 +39,7 @@ public class ServiceBusTopologyLoader {
     /** Mount path used by the official Service Bus emulator (and targeted by .NET Aspire). */
     static final String OFFICIAL_CONFIG_PATH = "/ServiceBus_Emulator/ConfigFiles/Config.json";
 
-    /** Account the SDK spec paths dispatch under (see {@code AzureRoutingFilter}). */
-    private static final String ACCOUNT = "devstoreaccount1";
+    private static final String ACCOUNT = ServiceBusHandler.ACCOUNT;
     private static final String DEFAULT_RULE = "$Default";
 
     private static final Logger LOG = Logger.getLogger(ServiceBusTopologyLoader.class);

@@ -338,6 +338,36 @@ class ServiceBusArmServiceTest {
     }
 
     @Test
+    void aQueueCreatedThroughArmIsServedByTheAtomApiOfItsNamespaceOnly() {
+        createNamespace("sbns-other");
+        createNamespace("sbns-path");
+        put(ns("sbns-path") + "/queues/orders", "{\"properties\": {\"maxDeliveryCount\": 4}}").then()
+                .statusCode(200);
+
+        given().get("/sbns-path-servicebus/orders").then().statusCode(200)
+                .body(containsString("<MaxDeliveryCount>4</MaxDeliveryCount>"));
+        given().header("Host", "sbns-path.servicebus.windows.net").get("/orders").then().statusCode(200)
+                .body(containsString("<MaxDeliveryCount>4</MaxDeliveryCount>"));
+        given().get("/sbns-other-servicebus/orders").then().statusCode(404);
+    }
+
+    @Test
+    void aQueueTheAtomApiCreatesOnItsNamespaceIsTheQueueArmServes() {
+        createNamespace("sbns-other");
+        createNamespace("sbns-path");
+        given().contentType("application/atom+xml")
+                .body("<entry xmlns=\"http://www.w3.org/2005/Atom\"><content type=\"application/xml\">"
+                        + "<QueueDescription"
+                        + " xmlns=\"http://schemas.microsoft.com/netservices/2010/10/servicebus/connect\">"
+                        + "<MaxDeliveryCount>6</MaxDeliveryCount></QueueDescription></content></entry>")
+                .put("/sbns-path-servicebus/invoices").then().statusCode(201);
+
+        given().get(ns("sbns-path") + "/queues/invoices" + API).then().statusCode(200)
+                .body("properties.maxDeliveryCount", equalTo(6));
+        given().get(ns("sbns-other") + "/queues/invoices" + API).then().statusCode(404);
+    }
+
+    @Test
     void aQueuePutOnAnExistingQueueAppliesTheNewSettings() {
         createNamespace("sbns-update");
         put(ns("sbns-update") + "/queues/orders",

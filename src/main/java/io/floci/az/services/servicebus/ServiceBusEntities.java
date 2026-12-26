@@ -32,8 +32,7 @@ public class ServiceBusEntities {
 
     private static final Logger LOG = Logger.getLogger(ServiceBusEntities.class);
 
-    /** The account segment every Service Bus storage key carries; the Atom API routes all traffic under it. */
-    static final String ACCOUNT = "devstoreaccount1";
+    private static final String ACCOUNT = ServiceBusHandler.ACCOUNT;
 
     private static final ObjectMapper MAPPER = CoreJackson.isoDateMapper();
 

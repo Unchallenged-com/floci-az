@@ -81,6 +81,11 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
     private static final String ATOM_XML_CONTENT_TYPE = "application/atom+xml;charset=utf-8";
     private static final String XML_PROLOG = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
     private static final String DEFAULT_NAMESPACE = ServiceBusNamespaceManager.DEFAULT_NAMESPACE;
+    /**
+     * The account segment of every storage key. ARM, the topology file and the AMQP rule operations know only the
+     * namespace, so the Atom API keys its entities under the same account whatever account or host it is called on.
+     */
+    static final String ACCOUNT = "devstoreaccount1";
     /** Main Service Bus namespace for entity descriptions. */
     private static final String SB_NS = "http://schemas.microsoft.com/netservices/2010/10/servicebus/connect";
     /** Separate namespace used by CountDetails child elements (per spec). */
@@ -138,7 +143,10 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
     @Override
     public Response handle(AzureRequest req) {
         String path = req.resourcePath();
-        String account = req.accountName();
+        String account = ACCOUNT;
+        // On Azure the namespace is the host's first label ({ns}.servicebus.windows.net): the name a request
+        // addresses picks the running namespace its entities live in.
+        String addressed = req.accountName();
 
         if (arm != null && ArmPaths.hasProvider(path, ServiceBusArmSurface.NAMESPACE)) {
             return arm.handle(req);
@@ -146,11 +154,11 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
 
         // ── Spec paths (start with $) ─────────────────────────────────────────
         if ("$namespaceinfo".equals(path)) {
-            return handleNamespaceInfo(account);
+            return handleNamespaceInfo(addressed);
         }
         if (path.startsWith("$Resources/")) {
             String entityType = path.substring("$Resources/".length()).split("\\?")[0];
-            return handleListResources(account, entityType);
+            return handleListResources(account, addressed, entityType);
         }
 
         // ── Custom namespace management ───────────────────────────────────────
@@ -169,7 +177,7 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
 
         if (firstSlash < 0) {
             // Single segment: spec entity CRUD (queue or topic)
-            return handleSpecEntityCrud(req, account, path);
+            return handleSpecEntityCrud(req, account, addressed, path);
         }
 
         String first = path.substring(0, firstSlash);
@@ -192,7 +200,7 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
         if ("subscriptions".equalsIgnoreCase(second)) {
             // Spec: {topicName}/subscriptions[/{subName}]
             String subRest = secondSlash < 0 ? "" : rest.substring(secondSlash + 1);
-            return handleSpecSubscriptionPath(req, account, first, subRest);
+            return handleSpecSubscriptionPath(req, account, addressed, first, subRest);
         }
 
         return notFound("Path not found: " + path);
@@ -200,10 +208,10 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
 
     // ── Spec: namespace info ──────────────────────────────────────────────────
 
-    private Response handleNamespaceInfo(String account) {
-        Optional<String> activeNs = resolveActiveNamespace();
+    private Response handleNamespaceInfo(String addressed) {
+        Optional<String> activeNs = resolveNamespace(addressed);
         String now = ISO8601.format(Instant.now());
-        String nsName = activeNs.orElse(account);
+        String nsName = activeNs.orElse(addressed);
         String xml = "<entry xmlns=\"http://www.w3.org/2005/Atom\">"
                 + "<id>https://localhost/$namespaceinfo</id>"
                 + "<title type=\"text\">" + nsName + "</title>"
@@ -223,8 +231,8 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
 
     // ── Spec: list resources (queues or topics) ───────────────────────────────
 
-    private Response handleListResources(String account, String entityType) {
-        String ns = resolveActiveNamespace().orElse(null);
+    private Response handleListResources(String account, String addressed, String entityType) {
+        String ns = resolveNamespace(addressed).orElse(null);
         if (ns == null) {
             return emptyFeed(entityType);
         }
@@ -249,8 +257,8 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
 
     // ── Spec: entity CRUD (queue or topic by body) ────────────────────────────
 
-    private Response handleSpecEntityCrud(AzureRequest req, String account, String entityName) {
-        String ns = resolveActiveNamespace().orElse(null);
+    private Response handleSpecEntityCrud(AzureRequest req, String account, String addressed, String entityName) {
+        String ns = resolveNamespace(addressed).orElse(null);
         if (ns == null) {
             return Response.status(503)
                     .entity("{\"error\":\"No Service Bus namespace is running\"}")
@@ -333,9 +341,9 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
 
     // ── Spec: subscription paths ──────────────────────────────────────────────
 
-    private Response handleSpecSubscriptionPath(AzureRequest req, String account,
+    private Response handleSpecSubscriptionPath(AzureRequest req, String account, String addressed,
                                                   String topicName, String subRest) {
-        String ns = resolveActiveNamespace().orElse(null);
+        String ns = resolveNamespace(addressed).orElse(null);
         if (ns == null) {
             return notFoundAtom("No running namespace for subscriptions");
         }
@@ -1672,14 +1680,20 @@ public class ServiceBusHandler implements AzureServiceHandler, Resettable {
     // ── Utility helpers ───────────────────────────────────────────────────────
 
     /**
-     * Returns the first running namespace for this account (if any).
-     * In practice there will only be one namespace active at a time.
+     * The running namespace a request addresses: the one of that name, else one whose name differs only in case, as
+     * Azure compares resource names, else the first running one, which serves the emulator's own endpoints
+     * ({@code localhost}, {@code devstoreaccount1}) that name no namespace.
      */
-    private Optional<String> resolveActiveNamespace() {
+    private Optional<String> resolveNamespace(String addressed) {
         if (namespaceManager.listNamespaces().isEmpty()) {
             lazyStartNamespace(DEFAULT_NAMESPACE);
         }
-        return namespaceManager.listNamespaces().keySet().stream().findFirst();
+        Set<String> running = namespaceManager.listNamespaces().keySet();
+        if (running.contains(addressed)) {
+            return Optional.of(addressed);
+        }
+        return running.stream().filter(name -> name.equalsIgnoreCase(addressed)).findFirst()
+                .or(() -> running.stream().findFirst());
     }
 
     private synchronized void lazyStartNamespace(String name) {

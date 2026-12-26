@@ -25,6 +25,7 @@ import java.util.concurrent.Future;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -42,6 +43,7 @@ class ServiceBusRuleOperationsTest {
             + "/providers/Microsoft.ServiceBus/namespaces/sbns-rules";
     private static final String RULES = NS + "/topics/orders/subscriptions/audit/rules";
     private static final String NODE = "orders/Subscriptions/audit/$management";
+    private static final String SB_NS = "http://schemas.microsoft.com/netservices/2010/10/servicebus/connect";
 
     @Inject
     ServiceBusRuleOperations operations;
@@ -164,6 +166,40 @@ class ServiceBusRuleOperationsTest {
         assertEquals(400, status(longName));
         assertEquals(Symbol.valueOf("com.microsoft:argument-error"), condition(longName));
         given().get(RULES + API).then().statusCode(200).body("value.name", containsInAnyOrder("$Default"));
+    }
+
+    @Test
+    void aSubscriptionTheAtomApiCreatesOnTheNamespaceHostIsTheOneArmAndAmqpServe() {
+        String host = "sbns-rules.servicebus.windows.net";
+        given().header("Host", host).contentType("application/atom+xml")
+                .body(entry("<TopicDescription xmlns=\"" + SB_NS + "\"/>"))
+                .put("/events").then().statusCode(201);
+        given().header("Host", host).contentType("application/atom+xml")
+                .body(entry("<SubscriptionDescription xmlns=\"" + SB_NS + "\"/>"))
+                .put("/events/subscriptions/billing").then().statusCode(201);
+
+        given().get(NS + "/topics/events/subscriptions/billing" + API).then().statusCode(200)
+                .body("name", equalTo("billing"));
+        Message reply = send(ServiceBusRuleOperations.ENUMERATE_RULES, "events/Subscriptions/billing/$management",
+                Map.of("top", 100));
+        assertEquals(200, status(reply));
+        assertEquals("$Default", fields(rules(reply).getFirst(), ServiceBusRuleOperations.RULE_DESCRIPTION).get(2));
+    }
+
+    @Test
+    void aSubscriptionArmCreatesIsServedByTheAtomApiOfItsNamespace() {
+        add("high", "priority > 5");
+
+        given().get("/sbns-rules-servicebus/orders/subscriptions/audit/rules").then().statusCode(200)
+                .body(containsString("high"));
+        given().header("Host", "SBNS-RULES.servicebus.windows.net")
+                .get("/orders/subscriptions/audit").then().statusCode(200)
+                .body(containsString("<SubscriptionDescription"));
+    }
+
+    private static String entry(String description) {
+        return "<entry xmlns=\"http://www.w3.org/2005/Atom\"><content type=\"application/xml\">"
+                + description + "</content></entry>";
     }
 
     private Message add(String name, String expression) {

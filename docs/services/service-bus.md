@@ -94,6 +94,12 @@ over AMQP and at `/{account}-servicebus/{ns}/queues/{queue}` at once, and an ent
 Atom API under that namespace shows in the ARM listings. Namespaces created only through the Atom API,
 `default` among them, are not ARM resources.
 
+The Atom API's own paths address a namespace as Azure does, by its name in the host
+(`{ns}.servicebus.windows.net`) or in the path (`/{ns}-servicebus/{queue}`): they serve the running
+namespace of that name, compared ignoring case, and its entities whatever plane created them. A name
+that matches no running namespace, such as `localhost` or `devstoreaccount1`, reaches the first
+running one, as before.
+
 Every namespace gets the `RootManageSharedAccessKey` rule with `Listen`, `Send` and `Manage`, and its
 name is a global DNS name: a second namespace of the same name in any subscription is refused with
 `409 Conflict`, and `CheckNameAvailability` answers `NameInUse`. No public source gives Azure's code
