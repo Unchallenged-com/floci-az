@@ -90,6 +90,20 @@ class EventGridResourceStoreTest {
     }
 
     @Test
+    void aTopicNamedInAnotherCaseOnTheDataPlaneReceivesTheEvents() {
+        given().contentType("application/json").body(TOPIC_BODY)
+            .when().put(topic("sub-publish-case", "rg", "Case-Topic") + API)
+            .then().statusCode(201);
+        String events = "[{\"id\":\"1\",\"subject\":\"/s\",\"eventType\":\"T\",\"eventTime\":\"2026-06-20T00:00:00Z\","
+            + "\"dataVersion\":\"1.0\",\"data\":{}}]";
+
+        given().contentType("application/json").body(events)
+            .when().post("/case-topic-eventgrid/api/events").then().statusCode(200);
+        given().contentType("application/json").body(events)
+            .when().post("/CASE-TOPIC-eventgrid/api/events").then().statusCode(200);
+    }
+
+    @Test
     void entriesStoredUnderTheOldKeysAreServedDeliveredToAndMoveOnTheirFirstWrite() throws Exception {
         String topicId = topic("Sub-Legacy", "RG-Legacy", "legacy-topic");
         Topic legacyTopic = new Topic("Sub-Legacy", "RG-Legacy", "legacy-topic", "eastus",

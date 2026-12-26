@@ -85,6 +85,9 @@ GET    /subscriptions/{sub}/providers/Microsoft.EventGrid/eventSubscriptions
 POST   /{name}-eventgrid/api/events            # data-plane publish (topic endpoint)
 ```
 
+Topic names are case-insensitive, as Azure's resource names are: `/Orders-Topic-eventgrid` and
+`/orders-topic-eventgrid` publish to the same topic, whatever the case it was created with.
+
 ---
 
 ## Quickstart

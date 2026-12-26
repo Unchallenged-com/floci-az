@@ -662,12 +662,13 @@ public class EventGridService {
 
     /**
      * The topic a {@code {topic}-eventgrid} data-plane request names. The data plane is keyed by name alone, so the
-     * first topic of that name in any subscription or resource group answers, as before the stores.
+     * first topic of that name in any subscription or resource group answers, as before the stores. Topic names are
+     * case-insensitive, as Azure's resource names are, so the name is compared ignoring case.
      */
     public Optional<Topic> findTopicByName(String name) {
         return topics.all().stream()
                 .map(Stored::value)
-                .filter(t -> t.name().equals(name))
+                .filter(t -> t.name().equalsIgnoreCase(name))
                 .findFirst();
     }
 
