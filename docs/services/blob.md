@@ -633,15 +633,21 @@ the child. A user delegation SAS that names an object id in `suoid` is checked a
 principal and its groups in the account's tenant, once the SAS itself allows the operation: "Azure Storage performs a
 POSIX ACL check against the object ID before it authorizes the operation. If this ACL check doesn't succeed, the
 operation fails" (Learn's "Create a user delegation SAS"). No role stands for an ACL permission there, and an
-operation the ACLs do not cover is left to the SAS's permissions. For Set Access Control Recursive, that object id
-must own each path it changes, whatever Ownership and Permissions the SAS grants, as the Java SDK's recorded live
-tests show; a principal whose roles allow `blobs/modifyPermissions/action` changes every path.
+operation the ACLs do not cover is left to the SAS's permissions. A SAS that grants Ownership (`o`) lets that object id
+act as the owner on a directory with the sticky bit, as Learn's permissions table says of `o` ("to act as the owner
+when the caller renames or deletes a directory or blob within a directory that has the sticky bit set"), and Path
+Create with it keeps to the owner and group limits below. For Set Access Control Recursive, that object id must own
+each path it changes, whatever Ownership and Permissions the SAS grants, as the Java SDK's recorded live tests show; a
+principal whose roles allow `blobs/modifyPermissions/action` changes every path.
 
 A user delegation SAS that names an object id in `saoid` is not checked against the ACLs ("No additional permission
-check on POSIX ACLs is performed"), but Set Access Control with it keeps to the limits that page sets: a new owner
-(`x-ms-owner`) must be that object id, a new owning group (`x-ms-group`) one it is a member of in the account's
-tenant, and new permissions or a new ACL need it to own the path or the SAS to grant Ownership (`o`) besides
-Permissions (`p`); Set Access Control Recursive changes, without both letters, only the paths it owns.
+check on POSIX ACLs is performed"), but keeps to the limits that page sets on ownership: a new owner (`x-ms-owner`),
+at Path Create or Set Access Control, must be that object id, a new owning group (`x-ms-group`) one it is a member of
+in the account's tenant; new permissions or a new ACL need it to own the path or the SAS to grant Ownership (`o`)
+besides Permissions (`p`), and Set Access Control Recursive changes, without both letters, only the paths it owns;
+deleting or renaming a path (Path Delete, Delete Blob, a rename's source) in a directory with the sticky bit needs it
+to own the directory or the path ("the object ID of the owner of the parent directory or the owner of the resource
+must match the value specified by the object ID"), or the SAS to grant Ownership.
 
 A refusal is `403 AuthorizationPermissionMismatch`, "This request is not authorized to perform this operation using
 this permission.": the code Learn's 403 troubleshooting guide gives for an insufficient RBAC role, with the message
@@ -687,8 +693,14 @@ Emulator choices and gaps, with no source to settle them:
 - **`suoid`**: the principal's groups are those of the account's tenant, the key's `sktid` being the emulator's;
   a refusal is `403 AuthorizationPermissionMismatch`, as for the roles; no source gives the code of a refused ACL
   check. A `suoid` on an account without a hierarchical namespace is not refused, and neither `saoid` nor `suoid` checks that
-  `skoid` holds `blobs/runAsSuperUser/action` or `blobs/manageOwnership/action`, which Learn asks for, nor the
-  ownership limits Learn sets on an `saoid`.
+  `skoid` holds `blobs/runAsSuperUser/action` or `blobs/manageOwnership/action`, which Learn asks for.
+- **Ownership at Path Create**: an `saoid` or `suoid` that names itself or its groups in `x-ms-owner` and
+  `x-ms-group` needs no Ownership (`o`) in the SAS, which Learn's permissions table names for setting the owner or
+  group without saying whether creation counts. Path Create by any other caller (Shared Key, an account or service
+  SAS, a Bearer token) takes the owner and group it names with nothing checked beyond the create itself: no source
+  says which role or ACL that takes.
+- **Sticky bit**: only the parent of the path deleted or of a rename's source is checked, not the paths inside a
+  deleted directory nor a rename's existing destination.
 - **Reading through a role**: Learn's combined table lets the Storage Blob Data Reader append with `-W-` on the file,
   where an ACL alone needs `RW-`: a role that allows `blobs/read` stands for every read the ACLs check. It does not
   stand for execute, which the same table still asks of the Reader.

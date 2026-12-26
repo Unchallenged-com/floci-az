@@ -7,12 +7,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static io.floci.az.testing.StorageSigning.accountSas;
 import static io.floci.az.testing.StorageSigning.hmac;
@@ -520,6 +523,78 @@ class StorageDataLakeAclsTest {
                 .body("filesSuccessful", equalTo(1)).body("failureCount", equalTo(0));
     }
 
+    @Test
+    void anAuthorizedObjectIdDeletesOrRenamesUnderTheStickyBitOnlyWhatItOwnsUnlessTheSasGrantsOwnership() {
+        seed("aclsaoidsticky");
+        String key = delegationKey("aclsaoidsticky");
+        Map<String, String> plain = delegationSas("aclsaoidsticky", "racwdlm", caller, null, key);
+        Map<String, String> ownership = delegationSas("aclsaoidsticky", "racwdlmo", caller, null, key);
+        admin("aclsaoidsticky").put("/fs/dir/other.txt?resource=file").then().statusCode(201);
+        admin("aclsaoidsticky").header("x-ms-permissions", "1777").patch("/fs/dir?action=setAccessControl")
+                .then().statusCode(200);
+
+        // Neither the directory nor the file is the object id's.
+        sas("aclsaoidsticky", plain).delete("/fs/dir/file.txt").then().statusCode(403)
+                .header("x-ms-error-code", MISMATCH);
+        given().header("x-ms-version", VERSION).queryParams(plain).delete("/aclsaoidsticky/fs/dir/file.txt")
+                .then().statusCode(403);
+        sas("aclsaoidsticky", plain).header("x-ms-rename-source", "/fs/dir/file.txt?" + query(plain))
+                .put("/fs/dir/moved.txt").then().statusCode(403).header("x-ms-error-code", MISMATCH);
+
+        // What it creates it owns, and deletes.
+        sas("aclsaoidsticky", plain).put("/fs/dir/mine.txt?resource=file").then().statusCode(201);
+        sas("aclsaoidsticky", plain).delete("/fs/dir/mine.txt").then().statusCode(202);
+
+        // Ownership in the SAS lets it act as the owner.
+        sas("aclsaoidsticky", ownership).header("x-ms-rename-source", "/fs/dir/file.txt?" + query(ownership))
+                .put("/fs/dir/moved.txt").then().statusCode(201);
+        sas("aclsaoidsticky", ownership).delete("/fs/dir/moved.txt").then().statusCode(202);
+        given().header("x-ms-version", VERSION).queryParams(ownership).delete("/aclsaoidsticky/fs/dir/other.txt")
+                .then().statusCode(202);
+    }
+
+    @Test
+    void anUnauthorizedObjectIdWithOwnershipActsAsTheOwnerUnderTheStickyBit() {
+        seed("aclsuoidsticky");
+        String key = delegationKey("aclsuoidsticky");
+        acl("aclsuoidsticky", "", String.format(TRAVERSE, caller));
+        acl("aclsuoidsticky", "dir", named("-wx"));
+        admin("aclsuoidsticky").header("x-ms-permissions", "1777").patch("/fs/dir?action=setAccessControl")
+                .then().statusCode(200);
+
+        sas("aclsuoidsticky", delegationSas("aclsuoidsticky", "racwdl", caller, key)).delete("/fs/dir/file.txt")
+                .then().statusCode(403).header("x-ms-error-code", MISMATCH);
+        sas("aclsuoidsticky", delegationSas("aclsuoidsticky", "racwdlo", caller, key)).delete("/fs/dir/file.txt")
+                .then().statusCode(202);
+    }
+
+    @Test
+    void anObjectIdCreatesPathsOwnedOnlyByItselfAndItsGroups() {
+        seed("aclcreateowner");
+        String mine = group("lake-create-mine", caller);
+        String theirs = group("lake-create-theirs", null);
+        String key = delegationKey("aclcreateowner");
+        Map<String, String> authorized = delegationSas("aclcreateowner", "racwdl", caller, null, key);
+        Map<String, String> unauthorized = delegationSas("aclcreateowner", "racwdl", caller, key);
+        acl("aclcreateowner", "", String.format(TRAVERSE, caller));
+        acl("aclcreateowner", "dir", named("-wx"));
+
+        for (Map<String, String> sas : List.of(authorized, unauthorized)) {
+            sas("aclcreateowner", sas).header("x-ms-owner", admin).put("/fs/dir/a.txt?resource=file")
+                    .then().statusCode(403).header("x-ms-error-code", MISMATCH);
+            sas("aclcreateowner", sas).header("x-ms-group", theirs).put("/fs/dir/a.txt?resource=file")
+                    .then().statusCode(403).header("x-ms-error-code", MISMATCH);
+        }
+        sas("aclcreateowner", authorized).header("x-ms-owner", caller).header("x-ms-group", mine)
+                .put("/fs/dir/a.txt?resource=file").then().statusCode(201);
+        sas("aclcreateowner", unauthorized).header("x-ms-owner", caller).header("x-ms-group", mine)
+                .put("/fs/dir/b.txt?resource=file").then().statusCode(201);
+        for (String path : List.of("dir/a.txt", "dir/b.txt")) {
+            admin("aclcreateowner").head("/fs/" + path + "?action=getAccessControl").then().statusCode(200)
+                    .header("x-ms-owner", caller).header("x-ms-group", mine);
+        }
+    }
+
     /** The value of a user delegation key the admin gets for {@code account}. */
     private String delegationKey(String account) {
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC).withNano(0);
@@ -563,6 +638,13 @@ class StorageDataLakeAclsTest {
             query.put("suoid", suoid);
         }
         return query;
+    }
+
+    /** {@code sas} as a query string, for the source of a rename. */
+    private static String query(Map<String, String> sas) {
+        return sas.entrySet().stream()
+                .map(entry -> entry.getKey() + "=" + URLEncoder.encode(entry.getValue(), StandardCharsets.UTF_8))
+                .collect(Collectors.joining("&"));
     }
 
     private static RequestSpecification sas(String account, Map<String, String> sas) {

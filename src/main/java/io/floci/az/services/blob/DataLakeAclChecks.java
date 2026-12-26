@@ -41,11 +41,21 @@ final class DataLakeAclChecks {
     private final DataLakeNamespace namespace;
     private final String filesystem;
     private final Caller caller;
+    private final boolean actsAsOwner;
 
     private DataLakeAclChecks(DataLakeNamespace namespace, String filesystem, Caller caller) {
+        this(namespace, filesystem, caller, false);
+    }
+
+    /**
+     * @param actsAsOwner whether the caller acts as the owner where a sticky bit asks for one, as a SAS granting
+     *                    Ownership ({@code o}) does
+     */
+    private DataLakeAclChecks(DataLakeNamespace namespace, String filesystem, Caller caller, boolean actsAsOwner) {
         this.namespace = namespace;
         this.filesystem = filesystem;
         this.caller = caller;
+        this.actsAsOwner = actsAsOwner;
     }
 
     /**
@@ -56,7 +66,7 @@ final class DataLakeAclChecks {
      */
     static boolean grants(DataLakeNamespace namespace, AzureRequest request, String filesystem, String path,
                           Caller caller) {
-        return verdict(namespace, request, filesystem, path, caller).orElse(false);
+        return verdict(namespace, request, filesystem, path, caller, false).orElse(false);
     }
 
     /**
@@ -65,7 +75,19 @@ final class DataLakeAclChecks {
      */
     static boolean refuses(DataLakeNamespace namespace, AzureRequest request, String filesystem, String path,
                            Caller caller) {
-        return verdict(namespace, request, filesystem, path, caller).map(granted -> !granted).orElse(false);
+        return refuses(namespace, request, filesystem, path, caller, false);
+    }
+
+    /**
+     * As {@link #refuses(DataLakeNamespace, AzureRequest, String, String, Caller)}, for the object id of a user
+     * delegation SAS's {@code suoid}: with Ownership ({@code o}) in the SAS, it acts as the owner under a sticky bit
+     * (Learn's "Create a user delegation SAS": Ownership "enables the caller [...] to act as the owner when the caller
+     * renames or deletes a directory or blob within a directory that has the sticky bit set").
+     */
+    static boolean refuses(DataLakeNamespace namespace, AzureRequest request, String filesystem, String path,
+                           Caller caller, boolean actsAsOwner) {
+        return verdict(namespace, request, filesystem, path, caller, actsAsOwner).map(granted -> !granted)
+                .orElse(false);
     }
 
     /** Whether the ACLs let {@code caller} read the file {@code path} of {@code filesystem}, a copy's source. */
@@ -75,11 +97,11 @@ final class DataLakeAclChecks {
 
     /** Whether the ACLs grant {@code request}, or empty for an operation they do not cover. */
     private static Optional<Boolean> verdict(DataLakeNamespace namespace, AzureRequest request, String filesystem,
-                                             String path, Caller caller) {
+                                             String path, Caller caller, boolean actsAsOwner) {
         if (filesystem.isEmpty()) {
             return Optional.empty();
         }
-        DataLakeAclChecks checks = new DataLakeAclChecks(namespace, filesystem, caller);
+        DataLakeAclChecks checks = new DataLakeAclChecks(namespace, filesystem, caller, actsAsOwner);
         String normalized = normalize(path);
         return BlobServiceHandler.isDataLakeRequest(request)
                 ? checks.dataLake(request, normalized) : checks.blob(request, normalized, path == null);
@@ -148,30 +170,83 @@ final class DataLakeAclChecks {
     }
 
     /**
-     * Whether Set Access Control by {@code agent}, the {@code saoid} of a user delegation SAS, oversteps what that
-     * object id may change (Learn's "Create a user delegation SAS"): a new owner other than itself, a new owning group
-     * it is not a member of, or new permissions or a new ACL on a path it does not own when the SAS does not grant
-     * Ownership with Permissions.
+     * Whether a request by {@code agent}, the {@code saoid} of a user delegation SAS, oversteps what that object id
+     * may do (Learn's "Create a user delegation SAS", "Specify a signed user object ID for a security principal"):
+     * Path Create or Set Access Control naming a new owner other than itself or a new owning group it is not a member
+     * of; Set Access Control with new permissions or a new ACL on a path it does not own, when the SAS does not grant
+     * Ownership with Permissions; or a delete or a rename of a path whose parent has the sticky bit, when it owns
+     * neither and the SAS does not grant Ownership ("the object ID of the owner of the parent directory or the owner of
+     * the resource must match the value specified by the object ID").
      *
-     * @param ownership whether the SAS grants Ownership ({@code o}) and Permissions ({@code p})
+     * @param ownershipAndPermissions whether the SAS grants Ownership ({@code o}) and Permissions ({@code p})
+     * @param ownership               whether the SAS grants Ownership ({@code o})
      */
     static boolean overstepsAuthorizedObjectId(DataLakeNamespace namespace, AzureRequest request, String filesystem,
-                                               String path, Caller agent, boolean ownership) {
+                                               String path, Caller agent, boolean ownershipAndPermissions,
+                                               boolean ownership) {
+        boolean setAccessControl = BlobServiceHandler.isDataLakeRequest(request)
+                && "setAccessControl".equals(request.queryParams().get("action"));
+        if ((setAccessControl || isPathCreate(request)) && namesAnotherOwnerOrGroup(request, agent)) {
+            return true;
+        }
+        if (setAccessControl) {
+            boolean permissions = request.headers().getHeaderString("x-ms-permissions") != null
+                    || request.headers().getHeaderString("x-ms-acl") != null;
+            return permissions && !ownershipAndPermissions
+                    && new DataLakeAclChecks(namespace, filesystem, agent).notOwned(normalize(path));
+        }
+        return !ownership && stickyRefuses(namespace, request, filesystem, path, agent);
+    }
+
+    /**
+     * Whether Path Create by {@code agent}, the object id of a user delegation SAS's {@code suoid}, names a new owner
+     * other than itself or a new owning group it is not a member of, which Learn's "Create a user delegation SAS"
+     * forbids an object id named in the SAS.
+     */
+    static boolean createsForAnother(AzureRequest request, Caller agent) {
+        return isPathCreate(request) && namesAnotherOwnerOrGroup(request, agent);
+    }
+
+    /** Data Lake Path Create of a file or directory, not a rename. */
+    private static boolean isPathCreate(AzureRequest request) {
+        return BlobServiceHandler.isDataLakeRequest(request) && "PUT".equalsIgnoreCase(request.method())
+                && request.queryParams().get("resource") != null
+                && request.headers().getHeaderString("x-ms-rename-source") == null;
+    }
+
+    private static boolean namesAnotherOwnerOrGroup(AzureRequest request, Caller agent) {
         String newOwner = request.headers().getHeaderString("x-ms-owner");
         if (newOwner != null && !newOwner.isBlank() && !newOwner.trim().equalsIgnoreCase(agent.objectId())) {
             return true;
         }
         String newGroup = request.headers().getHeaderString("x-ms-group");
-        if (newGroup != null && !newGroup.isBlank()
-                && !agent.groups().contains(newGroup.trim().toLowerCase(Locale.ROOT))) {
-            return true;
-        }
-        boolean permissions = request.headers().getHeaderString("x-ms-permissions") != null
-                || request.headers().getHeaderString("x-ms-acl") != null;
-        if (!permissions || ownership) {
+        return newGroup != null && !newGroup.isBlank()
+                && !agent.groups().contains(newGroup.trim().toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * Whether {@code request} deletes or renames a path whose parent has the sticky bit while {@code caller} owns
+     * neither: a Data Lake Path Delete or Delete Blob of {@code path}, or a Data Lake rename of its source.
+     */
+    private static boolean stickyRefuses(DataLakeNamespace namespace, AzureRequest request, String filesystem,
+                                         String path, Caller caller) {
+        String method = request.method().toUpperCase(Locale.ROOT);
+        Map<String, String> query = request.queryParams();
+        if (path == null || path.isEmpty() || filesystem.isEmpty()) {
             return false;
         }
-        return new DataLakeAclChecks(namespace, filesystem, agent).notOwned(normalize(path));
+        boolean dataLake = BlobServiceHandler.isDataLakeRequest(request);
+        if ("DELETE".equals(method) && (dataLake || (query.get("comp") == null && query.get("snapshot") == null
+                && query.get("versionid") == null))) {
+            return new DataLakeAclChecks(namespace, filesystem, caller).stickyKeepsOut(normalize(path));
+        }
+        String renameSource = request.headers().getHeaderString("x-ms-rename-source");
+        if (!dataLake || !"PUT".equals(method) || renameSource == null) {
+            return false;
+        }
+        BlobServiceHandler.RenameSource source = BlobServiceHandler.parseDataLakeRenameSource(renameSource);
+        return source != null && new DataLakeAclChecks(namespace, source.filesystem(), caller)
+                .stickyKeepsOut(normalize(source.path()));
     }
 
     /** Whether {@code path} exists and the caller does not own it; a missing path is the handler's 404. */
@@ -240,17 +315,21 @@ final class DataLakeAclChecks {
         return !source.isEmpty() && traverse(source) && writableParent(source) && create(destination);
     }
 
-    /** Write on the parent of {@code path} and, under a sticky bit, ownership of the parent or of {@code path}. */
+    /**
+     * Write on the parent of {@code path} and, under a sticky bit, ownership of the parent or of {@code path}, unless
+     * the caller acts as the owner.
+     */
     private boolean writableParent(String path) {
-        String parent = parent(path);
-        if (!has(parent, WRITE)) {
+        return has(parent(path), WRITE) && (actsAsOwner || !stickyKeepsOut(path));
+    }
+
+    /** Whether the parent of {@code path} has the sticky bit and the caller owns neither it nor {@code path}. */
+    private boolean stickyKeepsOut(String path) {
+        Optional<DataLakeNamespace.Path> directory = namespace.path(filesystem, parent(path));
+        if (directory.isEmpty() || !DataLakeAcl.sticky(directory.get().permissions())) {
             return false;
         }
-        Optional<DataLakeNamespace.Path> directory = namespace.path(filesystem, parent);
-        if (directory.isEmpty() || !DataLakeAcl.sticky(directory.get().permissions())) {
-            return true;
-        }
-        return owner(directory) || owner(namespace.path(filesystem, path));
+        return !owner(directory) && !owner(namespace.path(filesystem, path));
     }
 
     /**

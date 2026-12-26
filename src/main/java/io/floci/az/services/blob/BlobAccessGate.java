@@ -156,16 +156,20 @@ public class BlobAccessGate {
             return false;
         }
         Optional<StorageDataRoles.Caller> agent = dataRoles.agent(request, token.agentObjectId());
-        return agent.isPresent() && DataLakeAclChecks.refuses(namespace, request, container, blob, agent.get());
+        return agent.isPresent()
+                && (DataLakeAclChecks.refuses(namespace, request, container, blob, agent.get(), token.hasPermission('o'))
+                || DataLakeAclChecks.createsForAnother(request, agent.get()));
     }
 
     /**
-     * Under {@code strict-data-roles}, whether a Data Lake Set Access Control with a user delegation SAS naming a
-     * {@code saoid} oversteps what Learn's "Create a user delegation SAS" lets that object id change ("Specify a signed
-     * user object ID for a security principal"): a new owner must be the object id itself, a new owning group one it
-     * is a member of in the account's tenant, and new permissions or a new ACL need it to own the path or the SAS to
-     * grant Ownership ({@code o}) besides Permissions ({@code p}). Nothing else is checked against the ACLs: "No
-     * additional permission check on POSIX ACLs is performed".
+     * Under {@code strict-data-roles}, whether a request with a user delegation SAS naming a {@code saoid} oversteps
+     * what Learn's "Create a user delegation SAS" lets that object id do ("Specify a signed user object ID for a
+     * security principal"): a new owner, at Path Create or Set Access Control, must be the object id itself, a new
+     * owning group one it is a member of in the account's tenant; new permissions or a new ACL need it to own the path
+     * or the SAS to grant Ownership ({@code o}) besides Permissions ({@code p}); and deleting or renaming a path in a
+     * directory with the sticky bit needs it to own the directory or the path, or the SAS to grant Ownership.
+     * Nothing else is checked against the ACLs: "No additional permission check on POSIX ACLs is performed"
+     * ({@link DataLakeAclChecks#overstepsAuthorizedObjectId}).
      */
     private boolean authorizedObjectIdRefused(AzureRequest request, StorageSasToken token, String container,
                                               String blob, DataLakeNamespace namespace) {
@@ -173,13 +177,9 @@ public class BlobAccessGate {
         if (!token.isUserDelegation() || objectId == null || !namespace.hierarchical() || container.isEmpty()) {
             return false;
         }
-        if (!BlobServiceHandler.isDataLakeRequest(request)
-                || !"setAccessControl".equals(request.queryParams().get("action"))) {
-            return false;
-        }
         Optional<StorageDataRoles.Caller> agent = dataRoles.agent(request, objectId);
         return agent.isPresent() && DataLakeAclChecks.overstepsAuthorizedObjectId(namespace, request, container, blob,
-                agent.get(), token.hasPermission('o') && token.hasPermission('p'));
+                agent.get(), token.hasPermission('o') && token.hasPermission('p'), token.hasPermission('o'));
     }
 
     /**
